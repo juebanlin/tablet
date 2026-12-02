@@ -126,6 +126,48 @@ TplHolder.reloadConfigs(Arrays.asList("Item", "HeroBase"));
 - **避免拼写错误**：不需要手动输入表名字符串
 - **自动获取**：从类的 `@TblSource(name="...")` 注解自动提取表名
 
+### 4.1 重载监听（业务二级缓存）
+
+`TplHolder.addReloadListener` 注册一个 `ITplReloadListener`，在数据替换完成后回调。
+单表缓存处理 `TABLE` / `CONST` 事件；依赖多张表的缓存只处理 `FINISHED`，并判断依赖是否变化：
+
+```java
+// 单表缓存：HeroBase 变化后刷新
+TplHolder.addReloadListener(event -> {
+    if (event.isTable() && event.getClazz() == HeroBaseTpl.class) {
+        HeroBaseCache.refresh();
+    }
+});
+
+// 多表缓存：Item / HeroBase / GameConst 任一变化（或全量）后只重建一次
+TplHolder.addReloadListener(event -> {
+    if (event.isFinished()
+            && event.affects(ItemTpl.class, HeroBaseTpl.class, GameConstTpl.class)) {
+        ItemCache.rebuild();
+    }
+});
+```
+
+也可以直接声明依赖，省掉 `changed` 判断：
+
+```java
+TplHolder.addMultiTableReloadListener(
+    () -> ItemCache.rebuild(),
+    ItemTpl.class, HeroBaseTpl.class, GameConstTpl.class
+);
+```
+
+事件时序：
+
+| 操作 | 事件 |
+|------|------|
+| `init` | 逐表 `TABLE` / `CONST`，最后 `FINISHED(true, 全部类)` |
+| `reload(key)` / `reloadTpl` / `reloadConst` | 对应 `TABLE` / `CONST`，最后 `FINISHED(false, {该类})` |
+| `reloadConfigs(keys)` | 原子替换后逐表 `TABLE` / `CONST`，最后 `FINISHED(false, 本次变更类)` |
+| `restoreCache(old)` | 逐表 `TABLE`，最后 `FINISHED(true, 全部类)` |
+
+回调在数据替换完成后、重载线程上同步执行；监听器抛异常只记录日志，不影响重载结果。
+
 ### 5. 日志输出优化（新增）
 
 日志输出更加精简和规范：
@@ -395,6 +437,9 @@ TplHolder.init(source);
 | `<T extends IConstTpl> reloadConst(Class<T>)` | **新方法**：常量表热更新（通过类自动获取 @TblSource 注解的表名） |
 | `reloadConfigs(List<String> keys)` | 批量原子热更新（Copy-on-Write） |
 | `restoreCache(Map)` | 回滚批量更新 |
+| `addReloadListener(ITplReloadListener)` | 注册热更新监听（单表 / 常量 / 一次重载结束） |
+| `removeReloadListener(ITplReloadListener)` | 移除热更新监听 |
+| `addMultiTableReloadListener(Runnable, Class<?>...)` | 多表依赖缓存：任一依赖变化或全量时回调一次 |
 | `getDataSource()` | 获取当前数据源（供 GM 写入） |
 | `getRegisteredKeys()` | **新方法**：获取所有已注册的配置表名 |
 | `getConfigClass(String key)` | **新方法**：根据表名查询配置类 |

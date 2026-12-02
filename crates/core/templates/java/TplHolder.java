@@ -3,6 +3,7 @@ package {{PACKAGE}};
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @SuppressWarnings("unchecked")
 public class TplHolder {
@@ -26,6 +27,9 @@ public class TplHolder {
 
     // 加载日志接口：默认控制台输出
     private static TblLoadLogger logger = new TblLoadLogger.Console();
+
+    // 重载监听器：业务侧在表数据替换后刷新自己的二级缓存。
+    private static final List<ITplReloadListener> reloadListeners = new CopyOnWriteArrayList<>();
 
     /**
      * 设置 JSON 解析器（在 init 前调用）
@@ -55,6 +59,62 @@ public class TplHolder {
      */
     public static void setLogger(TblLoadLogger loggerImpl) {
         logger = loggerImpl;
+    }
+
+    /**
+     * 注册重载监听器（可注册多个，按注册顺序同步回调）。
+     * 建议在 init 前注册；init 过程中的逐表事件与结束事件都能收到。
+     */
+    public static void addReloadListener(ITplReloadListener listener) {
+        if (listener != null) {
+            reloadListeners.add(listener);
+        }
+    }
+
+    /**
+     * 移除重载监听器。
+     */
+    public static void removeReloadListener(ITplReloadListener listener) {
+        if (listener != null) {
+            reloadListeners.remove(listener);
+        }
+    }
+
+    /**
+     * 注册依赖多张表的缓存刷新。
+     *
+     * <p>一次重载操作中，只要 full（init / 全量 / 回滚）或任一依赖表发生变化，
+     * 就在 FINISHED 事件后回调一次；批量更新不会逐表重复刷新。</p>
+     *
+     * @param refresh      缓存重建动作
+     * @param dependencies 依赖的配置类（ITpl / IConstTpl），至少一个
+     * @return 注册的监听器，可传给 {@link #removeReloadListener(ITplReloadListener)} 取消
+     */
+    public static ITplReloadListener addMultiTableReloadListener(Runnable refresh, Class<?>... dependencies) {
+        if (refresh == null) {
+            throw new IllegalArgumentException("refresh == null");
+        }
+        if (dependencies == null || dependencies.length == 0) {
+            throw new IllegalArgumentException("至少指定一个依赖类");
+        }
+        final Set<Class<?>> deps = new LinkedHashSet<>(Arrays.asList(dependencies));
+        ITplReloadListener listener = event -> {
+            if (!event.isFinished()) {
+                return;
+            }
+            if (event.isFull()) {
+                refresh.run();
+                return;
+            }
+            for (Class<?> dependency : deps) {
+                if (event.getChanged().contains(dependency)) {
+                    refresh.run();
+                    return;
+                }
+            }
+        };
+        addReloadListener(listener);
+        return listener;
     }
 
     /**
@@ -90,6 +150,7 @@ public class TplHolder {
 
         logger.info("Summary: " + tables.size() + " tables, " + constants.size() +
                    " constants, " + totalRows + " total rows in " + elapsed + "ms");
+        notifyFinished(true, allLoadedClasses());
         logger.info("==================== TplHolder Initialization END ====================");
     }
 
@@ -186,6 +247,12 @@ public class TplHolder {
         return TplUtil.parseFromRaw(key, clazz, content, dataExt, xmlParser, jsonParser);
     }
 
+    /**
+     * 应用一份已解析的数据。
+     *
+     * <p>直接调用只发单表/常量事件，不发 FINISHED；需要完整的重载生命周期请用
+     * {@link #reload(String)} / {@link #reloadTpl(Class)} / {@link #reloadConfigs(List)}。</p>
+     */
     public static void apply(TblMeta meta) {
         if (meta.isTable) {
             Map<Integer, ITpl> map = new HashMap<>();
@@ -194,9 +261,11 @@ public class TplHolder {
                 map.put(obj.getId(), obj);
             }
             tables.put(meta.clazz, map);
+            notifyTable(meta.clazz, meta.key);
         } else {
             IConstTpl obj = (IConstTpl) TplUtil.fromMap(meta.key, meta.clazz, meta.constData, meta.sep, mismatchHandler);
             constants.put(meta.clazz, obj);
+            notifyConst(meta.clazz, meta.key);
         }
     }
 
@@ -247,6 +316,7 @@ public class TplHolder {
         } else {
             logger.info("Reloaded constant '" + key + "'");
         }
+        notifyFinished(false, Collections.singleton(meta.clazz));
     }
 
     /**
@@ -291,6 +361,7 @@ public class TplHolder {
 
         // 2. 批量加载新数据到快照
         Map<String, String> rawDataMap = dataSource.loadRawDataBatch(keys);
+        Set<Class<?>> changed = new LinkedHashSet<>();
         int reloadedCount = 0;
         for (Map.Entry<String, String> entry : rawDataMap.entrySet()) {
             String key = entry.getKey();
@@ -313,10 +384,12 @@ public class TplHolder {
                     map.put(obj.getId(), obj);
                 }
                 newCache.put(meta.clazz, map);
+                changed.add(meta.clazz);
                 logger.debug("Reloaded table '" + key + "' (" + map.size() + " rows)");
             } else {
                 IConstTpl obj = (IConstTpl) TplUtil.fromMap(meta.key, meta.clazz, meta.constData, meta.sep, mismatchHandler);
                 constants.put(meta.clazz, obj);  // 常量表单独缓存
+                changed.add(meta.clazz);
                 logger.debug("Reloaded constant '" + key + "'");
             }
             reloadedCount++;
@@ -325,18 +398,67 @@ public class TplHolder {
         // 3. 原子替换（volatile 写）
         tables = newCache;
 
+        // 4. 数据整体替换完成后逐表通知，再发一次 FINISHED
+        for (Class<?> clazz : changed) {
+            if (ITpl.class.isAssignableFrom(clazz)) {
+                notifyTable(clazz, getTableKey(clazz));
+            } else {
+                notifyConst(clazz, getTableKey(clazz));
+            }
+        }
+        notifyFinished(false, changed);
+
         long elapsed = System.currentTimeMillis() - startTime;
         logger.info("Batch reload completed: " + reloadedCount + "/" + keys.size() + " tables in " + elapsed + "ms");
 
-        // 4. 返回旧缓存（用于回滚）
+        // 5. 返回旧缓存（用于回滚）
         return oldCache;
     }
 
     /**
-     * 恢复缓存（回滚批量更新）
+     * 恢复缓存（回滚批量更新）。
+     *
+     * <p>回滚后发各表的 TABLE 事件，并以 full=true 的 FINISHED 结束，依赖多张表的
+     * 缓存会整体重建。</p>
      */
     public static void restoreCache(Map<Class<?>, Map<Integer, ? extends ITpl>> cache) {
         tables = cache;
+        Set<Class<?>> changed = new LinkedHashSet<>(cache.keySet());
+        changed.addAll(constants.keySet());
+        for (Class<?> clazz : cache.keySet()) {
+            notifyTable(clazz, getTableKey(clazz));
+        }
+        notifyFinished(true, changed);
+    }
+
+    /** 当前已加载的全部类（表 + 常量）。 */
+    private static Set<Class<?>> allLoadedClasses() {
+        Set<Class<?>> classes = new LinkedHashSet<>(tables.keySet());
+        classes.addAll(constants.keySet());
+        return classes;
+    }
+
+    private static void notifyTable(Class<?> clazz, String key) {
+        fire(TplReloadEvent.table(clazz, key));
+    }
+
+    private static void notifyConst(Class<?> clazz, String key) {
+        fire(TplReloadEvent.constant(clazz, key));
+    }
+
+    private static void notifyFinished(boolean full, Set<Class<?>> changed) {
+        fire(TplReloadEvent.finished(full, changed));
+    }
+
+    private static void fire(TplReloadEvent event) {
+        for (ITplReloadListener listener : reloadListeners) {
+            try {
+                listener.onReload(event);
+            } catch (Throwable t) {
+                logger.warn("Reload listener " + listener.getClass().getName() +
+                        " failed on " + event.getKind() + ": " + t);
+            }
+        }
     }
 
     /**

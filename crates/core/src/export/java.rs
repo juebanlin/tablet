@@ -7,6 +7,8 @@ use super::{to_camel_case, to_pascal_case, comment_block, LineEnding};
 
 const TPL_ITPL: &str = include_str!("../../templates/java/ITpl.java");
 const TPL_ICONST: &str = include_str!("../../templates/java/IConstTpl.java");
+const TPL_ITPL_RELOAD_LISTENER: &str = include_str!("../../templates/java/ITplReloadListener.java");
+const TPL_TPL_RELOAD_EVENT: &str = include_str!("../../templates/java/TplReloadEvent.java");
 const TPL_IJSON_PARSER: &str = include_str!("../../templates/java/IJsonParser.java");
 const TPL_IXML_PARSER: &str = include_str!("../../templates/java/IXmlParser.java");
 const TPL_SIMPLE_JSON_PARSER: &str = include_str!("../../templates/java/SimpleJsonParser.java");
@@ -295,6 +297,8 @@ pub fn export_all_java(project: &Project) -> Result<super::ExportResult> {
 
     collect(&output_dir, "ITpl.java", &render(TPL_ITPL));
     collect(&output_dir, "IConstTpl.java", &render(TPL_ICONST));
+    collect(&output_dir, "ITplReloadListener.java", &render(TPL_ITPL_RELOAD_LISTENER));
+    collect(&output_dir, "TplReloadEvent.java", &render(TPL_TPL_RELOAD_EVENT));
     collect(&output_dir, "IJsonParser.java", &render(TPL_IJSON_PARSER));
     collect(&output_dir, "IXmlParser.java", &render(TPL_IXML_PARSER));
     collect(&output_dir, "SimpleJsonParser.java", &render(TPL_SIMPLE_JSON_PARSER));
@@ -373,6 +377,18 @@ mod tests {
         assert_eq!(java_field_type("Set<@Hero>", &no_enums()), "Set<Integer>");
         assert_eq!(java_field_type("Map<int,@Hero>", &no_enums()), "Map<Integer,Integer>");
         assert_eq!(java_field_type("Tuple2<@Hero,int>", &no_enums()), "Tuple2<Integer,Integer>");
+    }
+
+    #[test]
+    fn reload_listener_templates_cover_single_and_multi_table_caches() {
+        assert!(TPL_ITPL_RELOAD_LISTENER.contains("@FunctionalInterface"));
+        assert!(TPL_TPL_RELOAD_EVENT.contains("public boolean affects(Class<?>... dependencies)"));
+        assert!(TPL_HOLDER.contains("addReloadListener"));
+        assert!(TPL_HOLDER.contains("addMultiTableReloadListener"));
+        // 单表/批量热更新发 FINISHED(false)，init/回滚发 FINISHED(true)
+        assert!(TPL_HOLDER.contains("notifyFinished(false, changed)"));
+        assert!(TPL_HOLDER.contains("notifyFinished(true, allLoadedClasses())"));
+        assert!(TPL_HOLDER.contains("notifyFinished(false, Collections.singleton(meta.clazz))"));
     }
 
     #[test]
