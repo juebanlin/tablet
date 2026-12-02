@@ -4454,26 +4454,61 @@ fn cleanup_univer_cache(engine: &mut ProjectEngine) {
     }
 }
 
+/// 用系统默认程序打开 URL / 目录。
+///
+/// Windows 不能走 `cmd /C start`：在部分环境里 `CreateProcess("cmd")` 会直接返回
+/// `os error 50 (ERROR_NOT_SUPPORTED)`，表现为「检查更新 / 打开目录」点下去只报系统错误。
+/// `ShellExecuteW` 是资源管理器同款入口，URL、文件夹、文件都能打开，也不受 start 的
+/// 空标题参数和引号规则影响。
+#[cfg(windows)]
 fn launch(target: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", target]);
-        c
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(value: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let operation = wide("open");
+    let file = wide(target);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
     };
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(target);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(target);
-        c
-    };
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    // ShellExecuteW 的返回值 <= 32 才是错误码（> 32 表示成功）。
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("无法打开 {}（ShellExecute 错误码 {}）", target, result as isize))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launch(target: &str) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn launch(target: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 fn mode_str(mode: NodeMode) -> &'static str {
     match mode {

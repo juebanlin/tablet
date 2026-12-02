@@ -6051,7 +6051,7 @@ function initAbout() {
   $("btn-about").addEventListener("click", openAbout);
   $("about-close").addEventListener("click", () => ($("about-dialog").hidden = true));
   $("about-update").addEventListener("click", () =>
-    invoke("open_url", { url: "https://github.com/juebanlin/tablet" }).catch((e) =>
+    invoke("open_url", { url: "https://github.com/juebanlin/tablet/releases" }).catch((e) =>
       addLocalLog(2, String(e)),
     ),
   );
