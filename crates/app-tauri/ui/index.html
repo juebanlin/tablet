@@ -29,7 +29,7 @@
     <div class="main">
       <!-- 2. TreeSection：标题 / 顶部功能区 / 过滤功能区 / 节点列表 -->
       <aside class="tree" id="tree-pane">
-        <div class="pane-title">项目列表</div>
+        <div class="pane-title">项目列表<span class="tree-count" id="tree-search-count"></span></div>
         <div class="tree-top">
           <button class="btn" id="btn-new-project">新建项目</button>
           <select class="combo" id="sort-select">
@@ -38,9 +38,10 @@
           </select>
         </div>
         <div class="tree-filter">
-          <div class="field-row">
+          <div class="field-row tree-search-row">
             <label>搜索:</label>
-            <input class="input" id="tree-search" placeholder="名称 / 拼音首字母" />
+            <input class="input" id="tree-search" type="text" placeholder="名称 / 拼音 / 首字母，空格分隔" autocomplete="off" spellcheck="false" />
+            <button class="tree-search-clear" id="tree-search-clear" title="清空搜索 (Esc)" hidden>×</button>
           </div>
           <div class="field-row">
             <label>过滤:</label>
@@ -49,8 +50,6 @@
               <option>修改</option><option>删除</option>
             </select>
           </div>
-          <label class="check" title="忽略搜索/过滤，展示所有组和节点（只隐藏已删除）"><input type="checkbox" id="full-group" /> 完整组</label>
-          <label class="check" title="项目行显示元数据 ID，而不是显示名称"><input type="checkbox" id="tree-show-id" /> 显示 ID</label>
         </div>
         <div class="tree-list" id="tree-list"></div>
       </aside>

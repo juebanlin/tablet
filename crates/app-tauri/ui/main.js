@@ -11,7 +11,8 @@ const state = {
   treeSearch: "",
   treeFilter: 0,
   treeSort: 0,
-  fullGroup: false,
+  // 搜索时临时折叠的项目/组；清空搜索后恢复用户原来的展开状态。
+  searchCollapsed: new Set(),
   logs: [],
   seenLogs: new Set(),
   logFilter: 0,
@@ -212,9 +213,6 @@ function applySnapshot(s) {
     if (document.activeElement !== $("sort-select")) $("sort-select").selectedIndex = sortIdx;
   }
   $("project-label").textContent = `当前项目：${st.active_project_name || "—"}`;
-  if (document.activeElement !== $("tree-show-id")) {
-    $("tree-show-id").checked = !!st.show_meta_id;
-  }
   $("dirty-dot").hidden = !st.dirty;
   $("btn-save").disabled = !st.dirty;
   $("btn-undo").disabled = !st.can_undo;
@@ -365,10 +363,76 @@ function filterPass(row) {
   return row.mark === want;
 }
 
-/** 后端给的 search_key = 小写名字 + 拼音首字母；直接 contains 即可。 */
-function searchPass(key) {
-  if (!state.treeSearch) return true;
-  return (key || "").includes(state.treeSearch.toLowerCase());
+/** 搜索词：去掉首尾空白，空格分隔多个关键词，全部命中才算命中。 */
+function treeTerms() {
+  const q = state.treeSearch.trim().toLowerCase();
+  return q ? q.split(/\s+/).filter(Boolean) : [];
+}
+
+/**
+ * 后端 search_key 由三段组成（NUL 分隔）：小写名字、拼音首字母、英文词首字母。
+ * 每个关键词在任一段命中即可；includes 同时覆盖前缀和中间匹配。
+ */
+function termMatchesPart(part, term, kind) {
+  if (!part) return false;
+  if (part.startsWith(term)) return true;
+  // kind: 0=名字字面，1=拼音首字母，2=英文词首字母。
+  // 拼音首字母是压缩串，允许中间匹配（"xb" → 英雄表的 yxb）；
+  // 字面短英文词只认前缀，避免 "rw" 命中 MonsterWave、"hd" 命中 searchdemo；
+  // 3 个字符以上中文/英文允许子串（"base" → HeroBase）。
+  if (kind === 1) return part.includes(term);
+  if (kind === 2) return false;
+  return (term.length >= 3 || /[^\x00-\x7F]/.test(term)) && part.includes(term);
+}
+
+function searchPass(key, terms = treeTerms()) {
+  if (terms.length === 0) return true;
+  const raw = String(key || "").toLowerCase().split("\u0000");
+  const parts = [];
+  // 每个名字占三段；project 的 search_key 是两个名字拼接，按三段一组遍历。
+  for (let i = 0; i + 2 < raw.length; i += 3) {
+    const literal = raw[i] || "";
+    const pinyin = raw[i + 1] || "";
+    const word = raw[i + 2] || "";
+    if (literal) parts.push([literal, 0]);
+    // 非中文名字的拼音段与字面段相同，跳过避免重复命中。
+    if (pinyin && pinyin !== literal) parts.push([pinyin, 1]);
+    if (word) parts.push([word, 2]);
+  }
+  return terms.every((term) => parts.some(([part, kind]) => termMatchesPart(part, term, kind)));
+}
+
+function highlightLabel(label, terms) {
+  const text = String(label ?? "");
+  if (!terms.length) return escapeHtml(text);
+  const lower = text.toLowerCase();
+  const ranges = [];
+  for (const term of terms) {
+    let from = 0;
+    while (from <= lower.length - term.length) {
+      const at = lower.indexOf(term, from);
+      if (at < 0) break;
+      ranges.push([at, at + term.length]);
+      from = at + Math.max(1, term.length);
+    }
+  }
+  if (!ranges.length) return escapeHtml(text);
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+    else merged.push([...range]);
+  }
+  let out = "";
+  let at = 0;
+  for (const [start, end] of merged) {
+    out += escapeHtml(text.slice(at, start));
+    out += `<mark>${escapeHtml(text.slice(start, end))}</mark>`;
+    at = end;
+  }
+  out += escapeHtml(text.slice(at));
+  return out;
 }
 
 function isSelected(kind, project, group, name) {
@@ -379,17 +443,19 @@ function isSelected(kind, project, group, name) {
   return s.group === group && s.name === name;
 }
 
-function treeRowHtml({ key, indent, caret, icon, label, mark, markColor, selected, closed, extra }) {
+function treeRowHtml({ key, indent, caret, icon, label, labelHtml, title, mark, markColor, selected, closed, extra }) {
   const caretHtml =
     caret == null
       ? '<span class="tree-caret placeholder">▾</span>'
       : `<span class="tree-caret" data-toggle="${key}">${caret}</span>`;
+  const name = labelHtml ?? escapeHtml(label);
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
   return (
     `<div class="tree-item${selected ? " selected" : ""}${closed ? " closed" : ""}" ` +
     `data-key="${key}" style="padding-left:${4 + indent * 14}px">` +
     caretHtml +
     `<span class="tree-icon">${icon}</span>` +
-    `<span class="tree-name">${escapeHtml(label)}${extra || ""}</span>` +
+    `<span class="tree-name"${titleAttr}>${name}${extra || ""}</span>` +
     (mark ? `<span class="tree-mark" style="color:${markColor}">${mark}</span>` : "") +
     `</div>`
   );
@@ -406,29 +472,39 @@ function renderTree() {
     projects.sort((a, b) => Number(b.active) - Number(a.active) || byName(a, b));
   } else if (state.treeSort === 3) projects.sort(byName); // 无创建时间字段，退回名称
   // 4 = 手动：保持后端顺序
+  const terms = treeTerms();
+  const searching = terms.length > 0;
+  let visibleNodeCount = 0;
   const out = [];
 
   for (const p of projects) {
-    const openExpanded = !p.closed && state.expandedProjects.has(p.project);
+    const pKey = `p:${p.project}`;
+    // 搜索时强制展开命中路径；用户仍可点箭头临时收起，清空搜索后恢复原状态。
+    const openExpanded =
+      !p.closed &&
+      (searching ? !state.searchCollapsed.has(pKey) : state.expandedProjects.has(p.project));
+    const projectHit = searchPass(p.search_key, terms);
 
-    // 先算组/节点命中，再决定项目根是否展示（与 旧版 的“任一子项命中即展示”一致）。
+    // 先算组/节点命中，再决定项目根是否展示（任一子项命中即展示）。
     const groupViews = [];
     if (!p.closed) {
       for (const g of p.groups) {
-        const visibleNodes = state.fullGroup
-          ? g.nodes.filter((n) => n.mark !== "-")
-          : g.nodes.filter((n) => searchPass(n.search_key) && filterPass(n));
-        const groupHit = searchPass(g.search_key);
-        if (state.fullGroup || groupHit || visibleNodes.length > 0) {
+        const groupHit = searchPass(g.search_key, terms);
+        const filtered = g.nodes.filter((n) => n.mark !== "-" && filterPass(n));
+        // 项目名/组名命中时展示该范围内全部节点；否则只展示节点名命中的。
+        const visibleNodes =
+          !searching || projectHit || groupHit
+            ? filtered
+            : filtered.filter((n) => searchPass(n.search_key, terms));
+        if (!searching || projectHit || groupHit || visibleNodes.length > 0) {
           groupViews.push({ g, visibleNodes });
         }
       }
     }
-    if (state.treeSearch && !p.closed && !searchPass(p.search_key) && groupViews.length === 0) {
+    if (searching && !projectHit && groupViews.length === 0) {
       continue;
     }
 
-    const pKey = `p:${p.project}`;
     const pSelected = isSelected("project", p.project, null, null);
     const caret = p.closed ? null : openExpanded ? "▼" : "▶";
     out.push(
@@ -438,6 +514,8 @@ function renderTree() {
         caret,
         icon: "📦",
         label: p.label,
+        labelHtml: highlightLabel(p.label, terms),
+        title: `ID: ${p.project}`,
         mark: p.mark,
         markColor: p.mark_color,
         selected: pSelected,
@@ -449,7 +527,10 @@ function renderTree() {
 
     for (const { g, visibleNodes } of groupViews) {
       const gKey = `g:${p.project}|${g.group}`;
-      const gExpanded = state.expandedGroups.has(`${p.project}|${g.group}`);
+      const gExpanded =
+        searching
+          ? !state.searchCollapsed.has(gKey)
+          : state.expandedGroups.has(`${p.project}|${g.group}`);
 
       out.push(
         treeRowHtml({
@@ -459,6 +540,7 @@ function renderTree() {
           // 与旧版行为一致：xlsx 组（节点 = 工作簿 sheet）用 📗，tbl 组用目录 📁。
           icon: g.xlsx ? "📗" : "📁",
           label: g.label,
+          labelHtml: highlightLabel(g.label, terms),
           mark: g.mark,
           markColor: g.mark_color,
           selected: isSelected("group", p.project, g.group, null),
@@ -466,9 +548,9 @@ function renderTree() {
           extra: groupLocked(p.project, g.group) ? " 🔒" : "",
         }),
       );
-      if (!gExpanded) continue;
-
       for (const n of visibleNodes) {
+        visibleNodeCount++;
+        if (!gExpanded) continue;
         out.push(
           treeRowHtml({
             key: `n:${n.kind}:${p.project}|${g.group}|${n.name}`,
@@ -476,6 +558,7 @@ function renderTree() {
             caret: null,
             icon: nodeIcon(n.kind),
             label: n.label,
+            labelHtml: highlightLabel(n.label, terms),
             mark: n.mark,
             markColor: n.mark_color,
             selected: isSelected(n.kind, p.project, g.group, n.name),
@@ -486,6 +569,11 @@ function renderTree() {
     }
   }
 
+  if (searching && visibleNodeCount === 0) {
+    out.push('<div class="tree-empty">没有匹配的节点</div>');
+  }
+  const count = $("tree-search-count");
+  if (count) count.textContent = searching ? (visibleNodeCount ? `${visibleNodeCount} 个节点` : "无匹配") : "";
   $("tree-list").innerHTML = out.join("");
 }
 
@@ -493,7 +581,10 @@ function onTreeClick(e) {
   const toggle = e.target.closest("[data-toggle]");
   if (toggle) {
     const key = toggle.dataset.toggle;
-    if (key.startsWith("p:")) {
+    if (treeTerms().length > 0) {
+      if (state.searchCollapsed.has(key)) state.searchCollapsed.delete(key);
+      else state.searchCollapsed.add(key);
+    } else if (key.startsWith("p:")) {
       const id = key.slice(2);
       if (state.expandedProjects.has(id)) state.expandedProjects.delete(id);
       else state.expandedProjects.add(id);
@@ -6113,9 +6204,54 @@ function boot() {
     } else return;
     renderTree();
   });
-  $("tree-search").addEventListener("input", (e) => {
-    state.treeSearch = e.target.value;
+  // 搜索：输入防抖 + 中文输入法 composition 保护；Esc 清空，Ctrl/Cmd+F 聚焦。
+  let treeSearchTimer = 0;
+  let treeSearchComposing = false;
+  const applyTreeSearch = (value) => {
+    state.treeSearch = value;
+    state.searchCollapsed.clear();
+    $("tree-search-clear").hidden = !value;
     renderTree();
+  };
+  const scheduleTreeSearch = (value) => {
+    clearTimeout(treeSearchTimer);
+    treeSearchTimer = setTimeout(() => applyTreeSearch(value), 60);
+  };
+  const clearTreeSearch = () => {
+    $("tree-search").value = "";
+    clearTimeout(treeSearchTimer);
+    applyTreeSearch("");
+    $("tree-search").focus();
+  };
+  $("tree-search").addEventListener("input", (e) => {
+    const value = e.target.value;
+    $("tree-search-clear").hidden = !value;
+    if (treeSearchComposing) {
+      state.treeSearch = value;
+      return;
+    }
+    scheduleTreeSearch(value);
+  });
+  $("tree-search").addEventListener("compositionstart", () => {
+    treeSearchComposing = true;
+  });
+  $("tree-search").addEventListener("compositionend", (e) => {
+    treeSearchComposing = false;
+    scheduleTreeSearch(e.target.value);
+  });
+  $("tree-search").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      clearTreeSearch();
+    }
+  });
+  $("tree-search-clear").addEventListener("click", clearTreeSearch);
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      $("tree-search").focus();
+      $("tree-search").select();
+    }
   });
   $("tree-filter-select").addEventListener("change", (e) => {
     state.treeFilter = e.target.selectedIndex;
@@ -6126,14 +6262,6 @@ function boot() {
     renderTree();
     const sort = ["id", "name", "open", "created", "manual"][state.treeSort] || "id";
     invoke("set_project_sort", { sort }).catch((err) => toast(String(err), "error"));
-  });
-  $("full-group").addEventListener("change", (e) => {
-    state.fullGroup = e.target.checked;
-    renderTree();
-  });
-  $("tree-show-id").addEventListener("change", (e) => {
-    // 与「全局设置 → 项目列表显示元数据 ID」是同一项设置；共用 core/后端持久化。
-    runOp("set_show_meta_id", { on: e.target.checked }).catch(() => {});
   });
 
   window.__tt = { grid, state, runOp, applySnapshot, selectTree };

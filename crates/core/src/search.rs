@@ -89,6 +89,16 @@ mod tests {
     }
 
     #[test]
+    fn search_key_contains_word_initials() {
+        let key = search_key("HeroBase");
+        assert!(key.split('\u{0}').any(|p| p == "hb"), "{}", key);
+        let key = search_key("hero_base");
+        assert!(key.split('\u{0}').any(|p| p == "hb"), "{}", key);
+        let key = search_key("ItemPrice");
+        assert!(key.split('\u{0}').any(|p| p == "ip"), "{}", key);
+    }
+
+    #[test]
     fn full_pinyin_not_supported() {
         // 仅首字母，不实现全拼匹配
         assert!(!name_matches("英雄表", "yingxiong"));
@@ -105,6 +115,36 @@ mod tests {
 
 /// UI 预计算用：`小写名字 \0 拼音首字母`。前端用 `contains(query)` 即可同时命中
 /// 字面与拼音首字母（与 [`name_matches`] 的规则一致）。
+/// 英文标识符的「词首字母」：`HeroBase` / `hero_base` → `hb`，`ItemPrice` → `ip`。
+/// 让输入 `hb` 能命中 `HeroBase`，与中文拼音首字母同一个使用习惯。
+fn word_initials(s: &str) -> String {
+    let mut out = String::new();
+    let mut boundary = true;
+    let mut prev_lower_or_digit = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if boundary || (prev_lower_or_digit && ch.is_uppercase()) {
+                for c in ch.to_lowercase() {
+                    out.push(c);
+                }
+            }
+            prev_lower_or_digit = ch.is_lowercase() || ch.is_numeric();
+            boundary = false;
+        } else {
+            boundary = true;
+            prev_lower_or_digit = false;
+        }
+    }
+    out
+}
+
+/// UI 预计算用：`小写名字 \u{0} 拼音首字母 \u{0} 英文词首字母`。
+/// 前端按段 split 后匹配；任一段命中即视为该名字命中。
 pub fn search_key(name: &str) -> String {
-    format!("{}\u{0}{}", name.to_lowercase(), pinyin_initials(name))
+    format!(
+        "{}\u{0}{}\u{0}{}",
+        name.to_lowercase(),
+        pinyin_initials(name),
+        word_initials(name)
+    )
 }
