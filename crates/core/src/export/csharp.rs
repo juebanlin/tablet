@@ -387,8 +387,14 @@ fn gen_table_load_bin(
     writeln!(s, "            // 多 bin 聚合：同 id 后读到的覆盖先读到的，不清空已有数据。").unwrap();
     writeln!(s, "            for (int i = 0; i < t.RowCount; i++) {{").unwrap();
     writeln!(s, "                var obj = new {}();", cls).unwrap();
-    for (ci, f) in table.schema.fields.iter().enumerate() {
-        if f.is_aux() || (f.name != "id" && !export_visible(&f.export, runtime)) { continue; }
+    // BIN 只写「非 aux + 非不导出」的列；列号要按 BIN 的实际列序数，
+    // 不能直接用 schema 下标，否则中间夹了不导出/私有列时会读错列。
+    let mut bin_col = 0u32;
+    for f in table.schema.fields.iter() {
+        if f.is_aux() || matches!(f.export, Export::None) { continue; }
+        let ci = bin_col;
+        bin_col += 1;
+        if f.name != "id" && !export_visible(&f.export, runtime) { continue; }
         let pascal = to_pascal_case(&f.name);
         match TblType::parse(&f.tbl_type) {
             Some(t) => match &t.paradigm {
@@ -746,6 +752,34 @@ using System;"), "got:
 #define TBLBIN_NO_SPAN
 "), "got:
 {}", dotnet);
+    }
+
+    #[test]
+    fn load_bin_uses_compacted_column_indices() {
+        let mut table = super::super::test_fixtures::table("T", vec![
+            super::super::test_fixtures::field("id", "ID", "int"),
+            super::super::test_fixtures::field("server_only", "服务器", "int"),
+            super::super::test_fixtures::field("client_only", "客户端", "int"),
+            super::super::test_fixtures::field("hidden", "不导出", "int"),
+        ]);
+        table.schema.fields[1].export = Export::ServerOnly;
+        table.schema.fields[2].export = Export::ClientOnly;
+        table.schema.fields[3].export = Export::None;
+
+        let mut client = String::new();
+        gen_table_load_bin(&mut client, &table, "TTpl", CSharpRuntime::Unity, &no_enums());
+        // BIN 列：id=0, server=1, client=2（hidden 被跳过）
+        assert!(client.contains("obj.Id = t.GetInt32(0, i);"), "got:
+{}", client);
+        assert!(client.contains("obj.ClientOnly = t.GetInt32(2, i);"), "got:
+{}", client);
+        assert!(!client.contains("GetInt32(1, i)"), "客户端不该读服务器列: {}", client);
+
+        let mut server = String::new();
+        gen_table_load_bin(&mut server, &table, "TTpl", CSharpRuntime::Dotnet, &no_enums());
+        assert!(server.contains("obj.ServerOnly = t.GetInt32(1, i);"), "got:
+{}", server);
+        assert!(!server.contains("GetInt32(2, i)"), "服务端不该读客户端列: {}", server);
     }
 
     #[test]

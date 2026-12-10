@@ -18,8 +18,9 @@ fn attr_escape(s: &str) -> String {
     xml_escape(s)
 }
 
-fn is_server_export(export: &Export) -> bool {
-    matches!(export, Export::ClientServer | Export::ServerOnly)
+/// 数据文件是前后端共用的全集：除「不导出」外都写，代码生成再按端过滤。
+fn is_exported(export: &Export) -> bool {
+    !matches!(export, Export::None)
 }
 
 /// 仅按 `used_keys` 输出 sep_* attrs。空集返回空串 —— 根元素不带任何 sep_ attr。
@@ -36,7 +37,7 @@ fn sep_attrs(sep: &SeparatorsSection, used_keys: &BTreeSet<SepKey>) -> String {
 pub fn export_table_xml(table: &Table, strategy: &EmptyStrategy, sep: &SeparatorsSection) -> String {
     let fields = &table.schema.fields;
     let export_cols: Vec<(usize, &FieldDef)> = fields.iter().enumerate()
-        .filter(|(_, f)| !f.is_aux() && is_server_export(&f.export))
+        .filter(|(_, f)| !f.is_aux() && is_exported(&f.export))
         .collect();
 
     let used = collect_used_sep_keys_table(table);
@@ -76,7 +77,7 @@ pub fn export_constant_xml(constant: &Constant, strategy: &EmptyStrategy, sep: &
     writeln!(s, "<const{}>", sep_attrs(sep, &used)).unwrap();
 
     for entry in &constant.entries {
-        if !is_server_export(&entry.export) { continue; }
+        if !is_exported(&entry.export) { continue; }
         if entry.name.is_empty() { continue; }
 
         let key = entry.name.clone();
@@ -98,6 +99,26 @@ pub fn export_constant_xml(constant: &Constant, strategy: &EmptyStrategy, sep: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_exports_client_and_server_fields_but_not_none() {
+        use super::super::test_fixtures::{field, table};
+        let mut t = table("Item", vec![
+            field("id", "ID", "int"),
+            field("client_only", "客户端", "int"),
+            field("server_only", "服务器", "int"),
+            field("hidden", "不导出", "int"),
+        ]);
+        t.schema.fields[1].export = crate::model::Export::ClientOnly;
+        t.schema.fields[2].export = crate::model::Export::ServerOnly;
+        t.schema.fields[3].export = crate::model::Export::None;
+        t.records.push(vec!["1".into(), "10".into(), "20".into(), "30".into()]);
+
+        let out = export_table_xml(&t, &EmptyStrategy::Empty, &SeparatorsSection::default());
+        assert!(out.contains("<client_only>10</client_only>"), "{}", out);
+        assert!(out.contains("<server_only>20</server_only>"), "{}", out);
+        assert!(!out.contains("hidden"), "不导出字段不能进数据: {}", out);
+    }
 
     #[test]
     fn data_key_is_the_source_field_name() {

@@ -17,8 +17,9 @@ fn value_to_json(raw: &str, tbl_type: &TblType) -> Value {
     }
 }
 
-fn is_server_export(export: &Export) -> bool {
-    matches!(export, Export::ClientServer | Export::ServerOnly)
+/// 数据文件是前后端共用的全集：除「不导出」外都写，代码生成再按端过滤。
+fn is_exported(export: &Export) -> bool {
+    !matches!(export, Export::None)
 }
 
 /// 按 `used_keys` 裁剪输出 _sep 对象。空集返回 None —— 调用方据此决定是否插入 _sep wrapper。
@@ -38,7 +39,7 @@ fn build_sep_meta(sep: &SeparatorsSection, used_keys: &std::collections::BTreeSe
 pub fn export_table(table: &Table, strategy: &EmptyStrategy) -> Value {
     let fields = &table.schema.fields;
     let export_cols: Vec<(usize, &FieldDef)> = fields.iter().enumerate()
-        .filter(|(_, f)| !f.is_aux() && is_server_export(&f.export))
+        .filter(|(_, f)| !f.is_aux() && is_exported(&f.export))
         .collect();
 
     let rows: Vec<Value> = table.records.iter().map(|record| {
@@ -70,7 +71,7 @@ pub fn export_table(table: &Table, strategy: &EmptyStrategy) -> Value {
 pub fn export_constant(constant: &Constant, strategy: &EmptyStrategy) -> Value {
     let mut obj = Map::new();
     for entry in &constant.entries {
-        if !is_server_export(&entry.export) { continue; }
+        if !is_exported(&entry.export) { continue; }
         if entry.name.is_empty() { continue; }
 
         let key = entry.name.clone();
@@ -95,6 +96,28 @@ pub fn export_constant(constant: &Constant, strategy: &EmptyStrategy) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_exports_client_and_server_fields_but_not_none() {
+        use super::super::test_fixtures::{field, table};
+        let mut t = table("Item", vec![
+            field("id", "ID", "int"),
+            field("client_only", "客户端", "int"),
+            field("server_only", "服务器", "int"),
+            field("hidden", "不导出", "int"),
+        ]);
+        t.schema.fields[1].export = crate::model::Export::ClientOnly;
+        t.schema.fields[2].export = crate::model::Export::ServerOnly;
+        t.schema.fields[3].export = crate::model::Export::None;
+        t.records.push(vec!["1".into(), "10".into(), "20".into(), "30".into()]);
+
+        let v = export_table(&t, &EmptyStrategy::Null);
+        let row = &v[0];
+        assert!(row.get("id").is_some());
+        assert!(row.get("client_only").is_some(), "数据全集要含客户端字段: {}", v);
+        assert!(row.get("server_only").is_some(), "数据全集要含服务器字段: {}", v);
+        assert!(row.get("hidden").is_none(), "不导出字段不能进数据: {}", v);
+    }
 
     #[test]
     fn auxiliary_columns_are_not_exported() {

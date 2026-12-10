@@ -27,7 +27,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::model::{Constant, Project, Table};
+use crate::model::{Constant, Export, Project, Table};
 use crate::types::{BaseType, Paradigm, SepKey, SeparatorsSection, TblType};
 
 use super::{DataFilter, ExportFile, ExportResult, FileStatus};
@@ -170,7 +170,7 @@ pub fn schema_hash_table(table: &Table) -> u64 {
     push_str(&mut buf, &table.name);
     push_u16(&mut buf, KIND_TABLE);
     for f in &table.schema.fields {
-        if f.is_aux() { continue; }
+        if f.is_aux() || matches!(f.export, Export::None) { continue; }
         push_str(&mut buf, &f.name);
         push_str(&mut buf, &f.tbl_type);
         buf.push(tag_of(TblType::parse(&f.tbl_type).as_ref()));
@@ -192,7 +192,7 @@ pub fn encode_table(table: &Table, sep: &SeparatorsSection) -> Vec<u8> {
         .fields
         .iter()
         .enumerate()
-        .filter(|(_, f)| !f.is_aux())
+        .filter(|(_, f)| !f.is_aux() && !matches!(f.export, Export::None))
         .map(|(ci, f)| ColSpec {
             name: f.name.clone(),
             type_str: f.tbl_type.clone(),
@@ -279,7 +279,7 @@ pub fn encode_constant(constant: &Constant, sep: &SeparatorsSection) -> Vec<u8> 
     let entries: Vec<&crate::model::ConstEntry> = constant
         .entries
         .iter()
-        .filter(|e| !e.name.is_empty())
+        .filter(|e| !e.name.is_empty() && !matches!(e.export, Export::None))
         .collect();
     let cols: Vec<ColSpec> = vec![
         ColSpec { name: "name".into(), type_str: "str".into(), tag: TAG_STR, values: entries.iter().map(|e| e.name.clone()).collect() },
@@ -523,6 +523,19 @@ mod tests {
             }
         }
         (kind, hash, names, out)
+    }
+
+    #[test]
+    fn skips_none_export_columns() {
+        let mut t = table();
+        // table() 的列：id / name / hp / ok / tags
+        t.schema.fields[4].export = Export::None;
+        let sep = SeparatorsSection::default();
+        let bytes = encode_table(&t, &sep);
+        let (_, hash, names, rows) = decode(&bytes);
+        assert_eq!(names, vec!["id", "name", "hp", "ok"]);
+        assert_eq!(hash, schema_hash_table(&t));
+        assert_eq!(rows[0], vec!["1", "亚瑟", "100", "true"]);
     }
 
     #[test]
