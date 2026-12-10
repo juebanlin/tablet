@@ -7,11 +7,10 @@
 //   Assets/Resources/ConfigData/config.bytes          ← 整项目一个包
 //   Assets/Resources/ConfigData/parts/Item100k.bytes ← 按表拆分（分包/按需）
 //
-// 老 Unity（不支持 Span/MemoryMarshal）：
-//   Player Settings → Scripting Define Symbols 加 TBLBIN_NO_SPAN，
-//   读取会走 BitConverter 兜底，格式与 API 不变。
+// Span 路径由导出器按运行时选择：Unity 目标已在文件顶部自动定义 TBLBIN_NO_SPAN，
+// 示例会走 BitConverter 分支，不需要手动加宏。
 
-using System;
+{{SPAN_DEFINE}}using System;
 using UnityEngine;
 
 namespace {{NAMESPACE}}

@@ -251,6 +251,12 @@ pub enum ExportAction {
         /// 覆盖 C++/C# 的 namespace
         #[arg(long)]
         namespace: Option<String>,
+        /// C# 读取器使用 Span（BinaryPrimitives）；覆盖 project.toml 的 span
+        #[arg(long, conflicts_with = "no_span")]
+        span: bool,
+        /// C# 读取器使用 BitConverter；覆盖 project.toml 的 span
+        #[arg(long, conflicts_with = "span")]
+        no_span: bool,
         /// 覆盖代码输出目录
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,

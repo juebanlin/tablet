@@ -132,7 +132,7 @@ tablet-cli export data [--json] [--xml] [--bin|--bin-split] [--group G] [--node 
 tablet-cli export code --java|--go|--cpp|--lua|--gdscript \
                        [--typescript|--typescript-client|--typescript-server] \
                        [--csharp|--csharp-dotnet|--csharp-unity|--csharp-godot] \
-                       [--all] [--package <pkg>] [--namespace <ns>] [-o DIR]
+                       [--all] [--package <pkg>] [--namespace <ns>] [--span|--no-span] [-o DIR]
 tablet-cli export all [-o DIR]
 ```
 
@@ -141,6 +141,8 @@ tablet-cli export all [-o DIR]
 - `export data` 不给任何格式时默认 JSON；`--bin` 与 `--bin-split` 可同时用，分别生成 `bin/config.bytes` 与 `bin/parts/<Node>.bytes`（详见 @20）。
 - 单个格式失败**不打断**其它格式，但**只要有一个失败，退出码就是 1**。
 - `--package` 同时覆盖 Java 与 Go；`--namespace` 同时覆盖 C++ 与 C#。
+- `--span` / `--no-span` 只作用于本次选中的 C# runtime，覆盖 `project.toml` 的 `span`：
+  `--span` 用 `BinaryPrimitives`，`--no-span` 用 `BitConverter`。
 - `--fmt json` 输出逐格式的 `added/modified/deleted/unchanged/warnings` 统计。
 - `export code` 的格式粒度与 UI 的 12 个勾选框一一对应：
 

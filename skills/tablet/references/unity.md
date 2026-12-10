@@ -56,6 +56,7 @@ data_output = "../../../client/Assets/Resources/Config"
 
 [export.client.csharp_unity]
 code_output = "../../../client/Assets/Scripts/Config"
+# span = false                     # 默认 BitConverter；新版 Unity 可设 true 用 Span
 ```
 
 - **相对路径的基准是 `projects/<id>/`**，不是当前目录、也不是 Unity 工程根。
@@ -113,8 +114,11 @@ tablet-cli -w <config> --project game export data --bin-split
 - `.bytes` 放进 `Assets/Resources/...` 会被 Unity 导入为 `TextAsset`；
 - 生成代码里的入口是 `Loader.LoadAllBin(...)`（`LoadBin` 为别名）：
   整包 / 单文件 / 目录 / 多个来源都可以，多个来源按顺序聚合（同表同 id 后者覆盖，常量后者覆盖）；
-- 老 Unity（不支持 `Span` / `BinaryPrimitives`）在 Scripting Define Symbols 加
-  `TBLBIN_NO_SPAN`，reader 退化为 `BitConverter`，格式与 API 不变；
+- `TblBin.cs` / `BinExample.cs` 由导出器按 C# runtime 选择读取实现：Unity 默认自动
+  `#define TBLBIN_NO_SPAN` 走 `BitConverter`（Unity 2021 可直接编译），.NET / Godot 使用
+  `BinaryPrimitives` + Span；不需要手动加宏；
+- 覆盖默认：`[export.client.csharp_unity] span = true`，或单次
+  `tablet-cli export code --csharp-unity --span` / `--no-span`；
 - 只有 C#/Unity 有二进制 reader；其它语言继续用 JSON/XML。
 
 ---

@@ -240,7 +240,7 @@ fn ensure_export_server_csharp_dotnet(config: &mut ProjectConfig) {
     ensure_export_server(config);
     if config.export.server.as_ref().unwrap().csharp_dotnet.is_none() {
         config.export.server.as_mut().unwrap().csharp_dotnet = Some(DotNetExport {
-            namespace: None, code_output: None, custom_regions: None,
+            namespace: None, code_output: None, span: None, custom_regions: None,
         });
     }
 }
@@ -258,7 +258,7 @@ fn ensure_export_client_csharp_unity(config: &mut ProjectConfig) {
     ensure_export_client(config);
     if config.export.client.as_ref().unwrap().csharp_unity.is_none() {
         config.export.client.as_mut().unwrap().csharp_unity = Some(UnityCSharpExport {
-            namespace: None, code_output: None, custom_regions: None,
+            namespace: None, code_output: None, span: None, custom_regions: None,
         });
     }
 }
@@ -267,7 +267,7 @@ fn ensure_export_client_csharp_godot(config: &mut ProjectConfig) {
     ensure_export_client(config);
     if config.export.client.as_ref().unwrap().csharp_godot.is_none() {
         config.export.client.as_mut().unwrap().csharp_godot = Some(GodotCSharpExport {
-            namespace: None, code_output: None, custom_regions: None,
+            namespace: None, code_output: None, span: None, custom_regions: None,
         });
     }
 }

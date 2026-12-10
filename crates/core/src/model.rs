@@ -389,6 +389,11 @@ pub struct DotNetExport {
     pub namespace: Option<String>,
     pub code_output: Option<String>,
 
+    /// `TblBin.cs` 是否使用 `BinaryPrimitives` + Span；不写按 runtime 默认
+    /// （.NET = true，Unity = false，Godot = true）。
+    #[serde(default)]
+    pub span: Option<bool>,
+
     /// 产物里带上「业务扩展保留区间」：类型末尾一对 `// <TBL-CUSTOM-*> ` 标记，
     /// 重新导出时把标记**之间**的手写代码原样搬过去（区间外一律重新生成）。
     ///
@@ -403,6 +408,7 @@ impl Default for DotNetExport {
         Self {
             namespace: Some("Game.Config.Server".to_string()),
             code_output: Some("gen/server/csharp".to_string()),
+            span: Some(true),
             custom_regions: Some(true),
         }
     }
@@ -413,6 +419,11 @@ impl Default for DotNetExport {
 pub struct UnityCSharpExport {
     pub namespace: Option<String>,
     pub code_output: Option<String>,
+
+    /// `TblBin.cs` 是否使用 `BinaryPrimitives` + Span；默认 false（兼容 Unity 2021），
+    /// 新版 Unity 可显式打开。
+    #[serde(default)]
+    pub span: Option<bool>,
 
     /// 产物里带上「业务扩展保留区间」：类型末尾一对 `// <TBL-CUSTOM-*> ` 标记，
     /// 重新导出时把标记**之间**的手写代码原样搬过去（区间外一律重新生成）。
@@ -428,6 +439,7 @@ impl Default for UnityCSharpExport {
         Self {
             namespace: Some("Game.Config.Client".to_string()),
             code_output: Some("gen/client/csharp_unity".to_string()),
+            span: Some(false),
             custom_regions: Some(true),
         }
     }
@@ -438,6 +450,11 @@ impl Default for UnityCSharpExport {
 pub struct GodotCSharpExport {
     pub namespace: Option<String>,
     pub code_output: Option<String>,
+
+    /// `TblBin.cs` 是否使用 `BinaryPrimitives` + Span；不写按 runtime 默认
+    /// （Godot 4 = true）。
+    #[serde(default)]
+    pub span: Option<bool>,
 
     /// 产物里带上「业务扩展保留区间」：类型末尾一对 `// <TBL-CUSTOM-*> ` 标记，
     /// 重新导出时把标记**之间**的手写代码原样搬过去（区间外一律重新生成）。
@@ -453,6 +470,7 @@ impl Default for GodotCSharpExport {
         Self {
             namespace: Some("Game.Config.Client".to_string()),
             code_output: Some("gen/client/csharp_godot".to_string()),
+            span: Some(true),
             custom_regions: Some(true),
         }
     }

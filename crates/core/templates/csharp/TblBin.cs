@@ -4,11 +4,12 @@
 // 数据文件是 `<Node>.bytes`（Unity 的 Resources/TextAsset 可直接识别）。
 // 布局见 crates/core/src/export/bin.rs。
 //
-// 兼容性：默认使用 BinaryPrimitives + MemoryMarshal（Unity 2021.2+ / .NET Standard 2.1）。
-// 老 Unity / 不支持 Span 的运行时，在 Player Settings 里加 `TBLBIN_NO_SPAN`，
-// 读取会退化为 BitConverter 手工读取（Unity 全平台都是小端，语义一致）。
+// 兼容性：Span 路径由导出器按目标运行时选择，无需使用者加宏：
+//   Unity      → 文件顶部自动 #define TBLBIN_NO_SPAN，走 BitConverter（Unity 2021 可用）
+//   .NET/Godot → BinaryPrimitives + MemoryMarshal 零拷贝读取
+// 其它不支持 Span 的运行时仍可自行定义 TBLBIN_NO_SPAN。
 
-using System;
+{{SPAN_DEFINE}}using System;
 #if !TBLBIN_NO_SPAN
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;

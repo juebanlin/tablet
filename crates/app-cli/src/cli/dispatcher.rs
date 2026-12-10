@@ -246,7 +246,7 @@ fn run(cli: Cli) -> Result<i32> {
                     java, go, lua, gdscript,
                     typescript, typescript_client, typescript_server,
                     cpp, csharp, csharp_dotnet, csharp_unity, csharp_godot, all,
-                    package, namespace, output,
+                    package, namespace, span, no_span, output,
                 } => {
                     if let Some(pkg) = package {
                         apply_package_override(&mut engine, pkg);
@@ -271,6 +271,13 @@ fn run(cli: Cli) -> Result<i32> {
                         formats.csharp_dotnet = *csharp_dotnet || *csharp;
                         formats.csharp_unity = *csharp_unity || *csharp;
                         formats.csharp_godot = *csharp_godot || *csharp;
+                    }
+                    if *span || *no_span {
+                        if !(formats.csharp_dotnet || formats.csharp_unity || formats.csharp_godot) {
+                            eprintln!("错误: --span/--no-span 需要配合 --csharp / --csharp-unity / --csharp-dotnet / --csharp-godot");
+                            return Ok(1);
+                        }
+                        apply_span_override(&mut engine, &formats, *span);
                     }
                     if let Some(o) = output {
                         apply_code_output(&mut engine, o, &formats);
@@ -641,6 +648,24 @@ fn apply_code_output(
         })
         .collect();
     crate::actions::overrides::apply_overrides(engine, &overrides);
+}
+
+/// `export code --span / --no-span`：覆盖本次选中的 C# runtime 的 span 配置。
+fn apply_span_override(engine: &mut ProjectEngine, formats: &ExportFormats, span: bool) {
+    let value = Some(span);
+    let export = &mut engine.project_mut().config.export;
+    if formats.csharp_dotnet {
+        export.server.get_or_insert_with(Default::default)
+            .csharp_dotnet.get_or_insert_with(Default::default).span = value;
+    }
+    if formats.csharp_unity {
+        export.client.get_or_insert_with(Default::default)
+            .csharp_unity.get_or_insert_with(Default::default).span = value;
+    }
+    if formats.csharp_godot {
+        export.client.get_or_insert_with(Default::default)
+            .csharp_godot.get_or_insert_with(Default::default).span = value;
+    }
 }
 
 fn apply_package_override(engine: &mut ProjectEngine, pkg: &str) {
