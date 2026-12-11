@@ -16,13 +16,15 @@
 //! Export 字段在 xlsx 里用 [`Export::display()`] 的中文形式（"前后端" / "客户端" / "服务器" /
 //! "不导出"），便于策划阅读；回读用 [`Export::from_str`] 反解，同时兼容空串 / `cs` 短码。
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use calamine::{open_workbook, Data, Range, Reader, Xlsx};
 use rust_xlsxwriter::{Format, FormatBorder, ProtectionOptions, Workbook, Worksheet};
 
 use crate::date;
+use crate::tbl::{parse_tbl, serialize_constant, serialize_enum, serialize_table, TblFile};
 use crate::model::{ConstEntry, Constant, EnumDef, EnumEntry, Export, Group, Table};
 
 const HEADER_BG: &str = "#E0E0E0";
@@ -855,6 +857,250 @@ fn parse_enum_sheet(range: &Range<Data>, enum_def: &EnumDef) -> Result<Vec<EnumE
     Ok(entries)
 }
 
+/// xlsx 组的文本镜像导出结果。
+#[derive(Debug)]
+pub struct TblExportSummary {
+    pub output: PathBuf,
+    pub nodes: Vec<String>,
+}
+
+/// 把 xlsx 组的节点导出成 `.tbl` 文本镜像。
+///
+/// 只导出非私有字段；私有列 / 私有 sheet 留在工作簿里，由导入时的写回逻辑原样保留。
+/// 本函数不写工作簿，只是把内存中的组投影成文本。
+pub fn export_group_tbl(
+    group: &Group,
+    output_dir: &Path,
+    include: &[String],
+) -> Result<TblExportSummary> {
+    if !group.is_xlsx() {
+        anyhow::bail!("分组 '{}' 不是 xlsx 组，不能导出文本镜像", group.name);
+    }
+    let include_set: Option<std::collections::HashSet<&str>> =
+        if include.is_empty() { None } else { Some(include.iter().map(String::as_str).collect()) };
+    if let Some(set) = &include_set {
+        let mut existing: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for t in &group.tables { existing.insert(t.name.as_str()); }
+        for c in &group.constants { existing.insert(c.name.as_str()); }
+        for e in &group.enums { existing.insert(e.name.as_str()); }
+        let mut missing: Vec<&str> = set.iter().copied().filter(|n| !existing.contains(n)).collect();
+        if !missing.is_empty() {
+            missing.sort_unstable();
+            anyhow::bail!(
+                "分组 '{}' 不包含这些节点: {}",
+                group.name,
+                missing.join(", ")
+            );
+        }
+    }
+    let want = |name: &str| include_set.as_ref().is_none_or(|s| s.contains(name));
+
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("创建输出目录失败: {}", output_dir.display()))?;
+    let mut nodes = Vec::new();
+    for t in &group.tables {
+        if t.deleted || !want(&t.name) { continue; }
+        let mirror = table_without_aux(t);
+        if mirror.schema.fields.is_empty() {
+            anyhow::bail!("表 '{}' 没有非私有字段，无法导出文本镜像", t.name);
+        }
+        fs::write(output_dir.join(format!("{}.tbl", t.name)), serialize_table(&mirror))?;
+        nodes.push(t.name.clone());
+    }
+    for c in &group.constants {
+        if c.deleted || !want(&c.name) { continue; }
+        fs::write(output_dir.join(format!("{}.tbl", c.name)), serialize_constant(c))?;
+        nodes.push(c.name.clone());
+    }
+    for e in &group.enums {
+        if e.deleted || !want(&e.name) { continue; }
+        fs::write(output_dir.join(format!("{}.tbl", e.name)), serialize_enum(e))?;
+        nodes.push(e.name.clone());
+    }
+    Ok(TblExportSummary { output: output_dir.to_path_buf(), nodes })
+}
+
+fn table_without_aux(table: &Table) -> Table {
+    let keep: Vec<usize> = table
+        .schema
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.is_aux())
+        .map(|(i, _)| i)
+        .collect();
+    let mut mirror = table.clone();
+    mirror.schema.fields = keep
+        .iter()
+        .map(|&i| table.schema.fields[i].clone())
+        .collect();
+    mirror.records = table
+        .records
+        .iter()
+        .map(|row| {
+            keep.iter()
+                .map(|&i| row.get(i).cloned().unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    mirror
+}
+
+/// 把 `.tbl` 文本镜像回写到 xlsx 组（只更新已有节点，不新增/删除节点）。
+///
+/// 文本里没有私有列；导入时保留工作簿里原有的私有列和私有 sheet，值按原行号对齐。
+/// 返回实际更新的节点名。
+pub fn import_group_tbl(
+    group: &mut Group,
+    dir: &Path,
+    only: Option<&str>,
+) -> Result<Vec<String>> {
+    if !group.is_xlsx() {
+        anyhow::bail!("分组 '{}' 不是 xlsx 组，不能导入文本镜像", group.name);
+    }
+    if !dir.is_dir() {
+        anyhow::bail!("文本镜像目录不存在: {}", dir.display());
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("读取目录失败: {}", dir.display()))? {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_tbl = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tbl"));
+        if !is_tbl {
+            continue;
+        }
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        if only.is_some_and(|want| want != name) {
+            continue;
+        }
+        files.push((name, path));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    if files.is_empty() {
+        anyhow::bail!("目录里没有可导入的 .tbl: {}", dir.display());
+    }
+
+    let mut updated = Vec::new();
+    for (name, path) in files {
+        let parsed = parse_tbl(&path)?;
+        match parsed {
+            TblFile::Table(parsed) => {
+                let Some(pos) = group.tables.iter().position(|t| t.name == name) else {
+                    if group.constants.iter().any(|c| c.name == name) || group.enums.iter().any(|e| e.name == name) {
+                        anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Table，类型不匹配", name, group.name);
+                    }
+                    anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
+                };
+                let merged = merge_table_tbl(&group.tables[pos], parsed)?;
+                group.tables[pos] = merged;
+            }
+            TblFile::Constant(parsed) => {
+                let Some(pos) = group.constants.iter().position(|c| c.name == name) else {
+                    if group.tables.iter().any(|t| t.name == name) || group.enums.iter().any(|e| e.name == name) {
+                        anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Constant，类型不匹配", name, group.name);
+                    }
+                    anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
+                };
+                let mut c = group.constants[pos].clone();
+                c.entries = parsed.entries;
+                c.update_dirty();
+                group.constants[pos] = c;
+            }
+            TblFile::Enum(parsed) => {
+                let Some(pos) = group.enums.iter().position(|e| e.name == name) else {
+                    if group.tables.iter().any(|t| t.name == name) || group.constants.iter().any(|c| c.name == name) {
+                        anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Enum，类型不匹配", name, group.name);
+                    }
+                    anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
+                };
+                let mut e = group.enums[pos].clone();
+                e.entries = parsed.entries;
+                e.update_dirty();
+                group.enums[pos] = e;
+            }
+        }
+        updated.push(name);
+    }
+    Ok(updated)
+}
+
+fn merge_table_tbl(old: &Table, parsed: Table) -> Result<Table> {
+    if parsed.schema.fields.iter().any(|f| f.is_aux()) {
+        anyhow::bail!(
+            "表 '{}' 的文本镜像包含 @aux；私有列不参与文本往返，请用 Excel/Univer 编辑",
+            old.name
+        );
+    }
+    let parsed_len = parsed.schema.fields.len();
+    let old_non_aux: Vec<&crate::model::FieldDef> = old
+        .schema
+        .fields
+        .iter()
+        .filter(|f| !f.is_aux())
+        .collect();
+    let old_names: std::collections::HashSet<String> =
+        old_non_aux.iter().map(|f| f.name.clone()).collect();
+    let new_names: std::collections::HashSet<String> = parsed
+        .schema
+        .fields
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    let mut fields = Vec::with_capacity(parsed_len);
+    for (index, mut field) in parsed.schema.fields.into_iter().enumerate() {
+        // 按字段名继承工作簿里的源列号。
+        if let Some(existing) = old_non_aux.iter().find(|f| f.name == field.name) {
+            field.source_col = existing.source_col;
+        } else if let Some(existing) = old_non_aux.get(index) {
+            // 同一位置改名：旧名不在新字段集、新名不在旧字段集时，视为原地改名，
+            // 继承源列号以保留 Excel 列样式；插入/删除导致的位移不会命中这条。
+            if !new_names.contains(&existing.name) && !old_names.contains(&field.name) {
+                field.source_col = existing.source_col;
+            }
+        }
+        fields.push(field);
+    }
+    let aux_cols: Vec<usize> = old
+        .schema
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.is_aux())
+        .map(|(i, _)| i)
+        .collect();
+    let aux_fields: Vec<_> = old
+        .schema
+        .fields
+        .iter()
+        .filter(|f| f.is_aux())
+        .cloned()
+        .collect();
+    let mut records = Vec::with_capacity(parsed.records.len());
+    for (row_index, mut row) in parsed.records.into_iter().enumerate() {
+        row.resize(parsed_len, String::new());
+        // 私有列按原行号保留；新增行没有旧值，填空。
+        for &col in &aux_cols {
+            row.push(
+                old.records
+                    .get(row_index)
+                    .and_then(|r| r.get(col))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+        records.push(row);
+    }
+    fields.extend(aux_fields);
+
+    let mut out = old.clone();
+    out.schema.fields = fields;
+    out.records = records;
+    out.update_dirty();
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1260,6 +1506,88 @@ mod tests {
         assert!(fields[2].is_aux());
         assert_eq!(fields[2].label(), "备注");
         assert_eq!(records[0][2], "保留");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ----- tbl 文本镜像 -----
+
+    fn unique_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tablet_tbl_mirror_{}_{}_{}",
+            label,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mirror_group() -> Group {
+        let mut table = t("t1");
+        table.schema.fields.push(FieldDef {
+            name: "aux_1".into(),
+            desc: "策划备注".into(),
+            tbl_type: "str".into(),
+            export: Export::ClientServer,
+            aux: Some(crate::model::AuxMeta {
+                label: "备注".into(),
+                raw_export: "随便".into(),
+            }),
+            source_col: Some(3),
+        });
+        table.records[0].push("private".into());
+        let mut group = g("hero", &[]);
+        group.storage = crate::model::GroupStorage::Xlsx;
+        group.tables = vec![table];
+        group
+    }
+
+    #[test]
+    fn tbl_mirror_round_trip_updates_data_and_keeps_aux() {
+        let dir = unique_dir("roundtrip");
+        let mut group = mirror_group();
+        let summary = export_group_tbl(&group, &dir, &[]).unwrap();
+        assert_eq!(summary.nodes, vec!["t1"]);
+
+        let path = dir.join("t1.tbl");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("@aux"), "私有列不进文本镜像:\n{}", text);
+        assert!(!text.contains("private"), "私有列数据不进文本镜像:\n{}", text);
+
+        std::fs::write(&path, text.replace("alice", "bob")).unwrap();
+        let updated = import_group_tbl(&mut group, &dir, None).unwrap();
+        assert_eq!(updated, vec!["t1"]);
+        let table = &group.tables[0];
+        assert_eq!(table.records[0][1], "bob");
+        let aux = table.schema.fields.last().unwrap();
+        assert!(aux.is_aux());
+        assert_eq!(aux.source_col, Some(3), "私有列要保留原列号");
+        assert_eq!(table.records[0][2], "private", "私有列数据不能被导入覆盖");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tbl_mirror_rejects_unknown_nodes() {
+        let dir = unique_dir("unknown");
+        let mut group = mirror_group();
+        std::fs::write(dir.join("Ghost.tbl"), serialize_table(&t("Ghost"))).unwrap();
+        let err = import_group_tbl(&mut group, &dir, None).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(msg.contains("只允许更新已有节点"), "got: {}", msg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tbl_mirror_export_rejects_unknown_include() {
+        let dir = unique_dir("include");
+        let group = mirror_group();
+        let err = export_group_tbl(&group, &dir, &["Nope".into()]).unwrap_err();
+        assert!(format!("{}", err).contains("Nope"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

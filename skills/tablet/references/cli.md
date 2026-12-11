@@ -170,9 +170,17 @@ UI 的 4 个预设 = CLI 组合：全部 `export all`；数据 `export data`；
 ```bash
 tablet-cli excel export --group hero [--include HeroBase,HeroType] [-o hero.xlsx]
 tablet-cli excel import --group hero --file hero.xlsx
+
+# CLI / AI 文本镜像：导出 .tbl → 编辑 → 回写
+tablet-cli excel export-tbl --group hero [--include HeroBase,HeroType] [-o hero-tbl/]
+tablet-cli excel import-tbl --group hero --dir hero-tbl/ [--node HeroBase]
 ```
 
-导出给策划编辑；回读时按表头与 schema 对齐，只更新数据、不动结构。
+- `excel import`：按表头更新**已有 Table 节点的字段结构**和数据；sheet 集合必须与组内节点完全一致，不能增删节点。
+- `excel export-tbl`：把 xlsx 组投影成 `.tbl` 文本（不含私有列），不改工作簿。
+- `excel import-tbl`：默认只更新已有节点（不新增/删除），保留工作簿样式、私有列和私有 sheet；`--node` 只回写一个节点。
+- `.tbl` 镜像不含 manifest 里的规则 / `@display`，导入时保留原值。
+- 导入/回写前工作簿不能正被 Excel 打开；CLI 与 GUI 不能同时操作同一工作区。
 
 ## workspace
 

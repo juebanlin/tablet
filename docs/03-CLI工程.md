@@ -1040,7 +1040,7 @@ tablet-cli excel export --group hero -o output/hero_config.xlsx
 
 #### `excel import`
 
-将策划编辑过的 xlsx 回读到 .tbl（严格 header 校验）。
+将策划编辑过的 xlsx 回写：按表头更新**已有 Table 节点的字段结构**和 data；sheet 集合必须与组内节点完全一致（不能增删节点）。
 
 | 参数 | 说明 |
 |------|------|
@@ -1052,6 +1052,36 @@ tablet-cli excel import --group hero --file hero.xlsx
 
 tablet-cli excel import --group item --file D:/shared/item_update.xlsx
 ```
+
+#### `excel export-tbl` / `excel import-tbl`
+
+xlsx 组的纯文本镜像：导出 `.tbl` → 编辑 → 回写工作簿。适合 CLI / AI 操作，不需要改 xlsx 二进制。
+
+| 参数（export-tbl） | 说明 | 默认 |
+|------|------|------|
+| `--group <g>` | 分组名，必填 | — |
+| `--include <a,b>` | 仅导出指定节点（逗号分隔） | 整组全部 |
+| `-o, --output <dir>` | 输出目录 | `./{group}-tbl` |
+
+| 参数（import-tbl） | 说明 |
+|------|------|
+| `--group <g>` | 目标分组名，必填 |
+| `--dir <path>` | 文本镜像目录，必填 |
+| `--node <n>` | 只回写指定节点 |
+
+```bash
+tablet-cli excel export-tbl --group hero -o /tmp/hero-tbl
+# 编辑 /tmp/hero-tbl/HeroBase.tbl ...
+tablet-cli excel import-tbl --group hero --dir /tmp/hero-tbl
+```
+
+语义：
+
+- 默认**只更新已有节点**，不新增 / 删除节点；
+- 文本镜像不含私有列；导入时按原行号保留私有列数据和列位置；
+- manifest 里的校验规则 / `@display` 不在 `.tbl` 镜像里，导入时保留原值；
+- 回写走 tablet 的 xlsx 写入器，保留工作簿样式、私有列、私有 sheet；
+- 需要新增 / 删除节点时，仍用 `schema add-*` / `delete-*` 或 GUI。
 
 ---
 
@@ -1614,6 +1644,10 @@ tablet-cli excel export --group hero -o hero_edit.xlsx
 
 # 策划改完后回读
 tablet-cli excel import --group hero --file hero_edit.xlsx
+
+# CLI / AI：文本镜像往返
+tablet-cli excel export-tbl --group hero -o /tmp/hero-tbl
+tablet-cli excel import-tbl --group hero --dir /tmp/hero-tbl
 ```
 
 ### 13.5 分隔符查询

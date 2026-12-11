@@ -324,6 +324,20 @@ fn run(cli: Cli) -> Result<i32> {
                 println!("[Excel] 已导入 {} ({} 个节点更新)", summary.group, summary.nodes_patched);
                 Ok(0)
             }
+            ExcelAction::ExportTbl { group, include, output } => {
+                let out = crate::actions::excel::run_excel_export_tbl(
+                    &engine, &group, &include, output.as_deref(),
+                )?;
+                println!("[Excel] 已导出文本镜像: {}", out.display());
+                Ok(0)
+            }
+            ExcelAction::ImportTbl { group, dir, node } => {
+                let updated = crate::actions::excel::run_excel_import_tbl(
+                    &mut engine, &group, dir.as_path(), node.as_deref(),
+                )?;
+                println!("[Excel] 已从文本镜像更新 {} 个节点: {}", updated.len(), updated.join(", "));
+                Ok(0)
+            }
         },
         Command::Schema(ref sa) => {
             match &sa.action {

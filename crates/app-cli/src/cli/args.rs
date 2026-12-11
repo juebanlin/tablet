@@ -412,6 +412,30 @@ pub enum ExcelAction {
         #[arg(long)]
         file: PathBuf,
     },
+    /// 把 xlsx 组导出成 .tbl 文本镜像（不写工作簿）
+    ExportTbl {
+        /// 分组名
+        #[arg(long)]
+        group: String,
+        /// 仅导出指定节点（逗号分隔）
+        #[arg(long, value_delimiter = ',')]
+        include: Vec<String>,
+        /// 输出目录（默认 ./<group>-tbl）
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+    },
+    /// 把 .tbl 文本镜像回写到 xlsx 组（默认只更新已有节点）
+    ImportTbl {
+        /// 目标分组名
+        #[arg(long)]
+        group: String,
+        /// 文本镜像目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// 仅导入指定节点（文件名 stem）
+        #[arg(long)]
+        node: Option<String>,
+    },
 }
 
 // ─── workspace ─────────────────────────────────────────────────────────────

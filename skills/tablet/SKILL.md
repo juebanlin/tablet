@@ -28,7 +28,7 @@ allowed-tools:
 |---|---|
 | 从零建一套配置 | 写 `<id>.tblschema`（含 `# @preset` 数据）→ `project new --from-file` |
 | 已有的项目加/改数据 | 直接改 `projects/<id>/config/<group>/<Name>.tbl` → `workspace save` |
-| 数据在 `.xlsx` 里的组（工作簿组） | 见 §五之二：**不要手写 xlsx**；用 `tablet-cli excel` / `schema` 命令 |
+| 数据在 `.xlsx` 里的组（工作簿组） | 见 §五之二：用 `excel export-tbl` / `import-tbl` 编辑 `.tbl` 文本镜像；或 `excel export/import` 往返工作簿，不要手写 xlsx |
 | 用户给的是任意布局的 Excel | 先整理成标准 4 行表头后 `project import-xlsx`；或写 `.tblschema` + `util xlsx-to-tbl`。任意布局列映射没有 CLI 等价命令 |
 | 加一个组 / 表 / 常量 / 枚举 | `tablet-cli schema add-*`（会自动校验并落盘） |
 | 只想知道结构 | `tablet-cli schema show --fmt json` |
@@ -218,9 +218,12 @@ max_level|int|100|cs|等级上限
 - Table sheet：第 1–4 行是 desc / export / type / 字段名，第 5 行起是数据。
   这 4 行**就是结构真相源**，字段名 / 类型 / export 改了会按新表头加载。
 - Constant sheet：1 行表头 `name | type | value | export | desc`；Enum：`id | name | desc`。
-- **不要用文本工具手写 `.xlsx`**（二进制）。数据用
-  `tablet-cli excel export --group G -o <file.xlsx>` / `excel import --group G --file <file.xlsx>`
-  往返；或让项目改用 `.tbl` 组。
+- **不要用文本工具手写 `.xlsx`**（二进制）。两种往返方式：
+  - 主推：`excel export-tbl --group G -o <dir>` → 编辑 `.tbl` 文本 → `excel import-tbl --group G --dir <dir>`；
+    只更新已有节点，保留工作簿样式、私有列、私有 sheet，适合 CLI / AI。
+  - 工作簿方式：`excel export --group G -o <file.xlsx>` / `excel import --group G --file <file.xlsx>`；
+    导入会按表头更新**已有 Table 节点的字段结构**，但不能增删 sheet / 节点。
+  - 文本镜像不含私有列；导入时私有列按原列号原样保留；manifest 里的规则 / `@display` 也保持原值。
 - 建组：`schema add-group --name G --storage xlsx`；之后 `add-table` / `add-constant` / `add-enum`
   自动落成 sheet（节点名 = sheet 名，必须 PascalCase 且 ≤31 字符）。
 - 同一工作区已有 tablet 进程持锁时 CLI 会拒绝执行（`util` / `list-templates` 除外）。

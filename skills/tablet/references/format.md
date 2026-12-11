@@ -341,6 +341,8 @@ Enum sheet（1 行表头）
   会自动登记为节点并补进 manifest；其余 sheet 视为私有，忽略；
 - sheet 名 ≤31 字符，且不能含 `\ / ? * [ ] :`；
 - **不要手写这个文件**：二进制、且要保留样式。用 `tablet-cli schema` / `tablet-cli excel` 生成或往返。
+- CLI / AI 改数据或已有节点的结构：`excel export-tbl --group G -o <dir>` 导出 `.tbl` 文本镜像，
+  改完 `excel import-tbl --group G --dir <dir>` 回写；只更新已有节点，保留工作簿样式、私有列和私有 sheet。
 
 ---
 

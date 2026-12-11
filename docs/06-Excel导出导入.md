@@ -13,6 +13,7 @@
 | 导入任意 Excel（映射） | 项目右键 | 任意布局：选表头 / 数据区 / id 列 + 源列→目标列映射 |
 | 重新加载 | xlsx 组右键 | 从磁盘重读该工作簿（策划外部编辑后用） |
 | CLI | `tablet-cli excel export/import` | 单组工作簿往返，见 @03 |
+| CLI / AI | `tablet-cli excel export-tbl / import-tbl` | xlsx 组 ↔ `.tbl` 文本镜像；只更新已有节点，保留工作簿样式与私有列 |
 
 ## 2. 工作簿布局
 

@@ -86,6 +86,47 @@ pub fn run_excel_import(
     Ok(ExcelImportSummary { group: group_name.to_string(), nodes_patched })
 }
 
+/// 把 xlsx 组导出成 `.tbl` 文本镜像（只写文本目录，不动工作簿）。
+pub fn run_excel_export_tbl(
+    engine: &ProjectEngine,
+    group_name: &str,
+    include: &[String],
+    output: Option<&Path>,
+) -> Result<PathBuf> {
+    let group = engine
+        .project()
+        .groups
+        .iter()
+        .find(|g| g.name == group_name)
+        .ok_or_else(|| anyhow!("未找到分组: {}", group_name))?;
+    let out = output
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(format!("{}-tbl", group_name)));
+    let summary = tablet_core::excel::export_group_tbl(group, &out, include)?;
+    Ok(summary.output)
+}
+
+/// 把 `.tbl` 文本镜像回写到 xlsx 组（默认只更新已有节点），并立即保存工作簿。
+pub fn run_excel_import_tbl(
+    engine: &mut ProjectEngine,
+    group_name: &str,
+    dir: &Path,
+    node: Option<&str>,
+) -> Result<Vec<String>> {
+    let group = engine
+        .project_mut()
+        .groups
+        .iter_mut()
+        .find(|g| g.name == group_name)
+        .ok_or_else(|| anyhow!("未找到分组: {}", group_name))?;
+    let updated = tablet_core::excel::import_group_tbl(group, dir, node)?;
+    engine.project_mut().resync_schema();
+    if !engine.save_all() {
+        anyhow::bail!("保存失败：请查看日志中的校验或写盘错误");
+    }
+    Ok(updated)
+}
+
 fn export_group(
     project: &tablet_core::model::Project,
     name: &str,
