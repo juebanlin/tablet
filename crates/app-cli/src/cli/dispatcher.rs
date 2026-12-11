@@ -412,6 +412,40 @@ fn run(cli: Cli) -> Result<i32> {
                     println!("已删除 Group: {}", name);
                     Ok(0)
                 }
+                SchemaAction::ConvertGroup { group, storage, drop_private_sheets, dry_run } => {
+                    let target = match storage.as_str() {
+                        "tbl" => tablet_core::model::GroupStorage::Tbl,
+                        "xlsx" => tablet_core::model::GroupStorage::Xlsx,
+                        other => anyhow::bail!("未知存储格式: {other}（只支持 tbl / xlsx）"),
+                    };
+                    let pid = engine.active_project_id().unwrap_or_default().to_string();
+                    let plan = engine.plan_group_conversion(&pid, group, target).map_err(|e| anyhow::anyhow!(e))?;
+                    println!(
+                        "转换预检: {}/{} {} → {}；节点 {}，数据行 {}，私有列 {}",
+                        plan.project, plan.group, plan.from, plan.to,
+                        plan.nodes, plan.rows, plan.private_columns
+                    );
+                    if !plan.private_sheets.is_empty() {
+                        println!("私有 sheet（转换会丢弃）: {}", plan.private_sheets.join(", "));
+                    }
+                    if !plan.extra_files.is_empty() {
+                        println!("目录内非 .tbl 文件（会阻止转换）: {}", plan.extra_files.join(", "));
+                    }
+                    if *dry_run {
+                        return Ok(0);
+                    }
+                    let report = engine.convert_group_storage(
+                        &pid, group, target, *drop_private_sheets,
+                    ).map_err(|e| anyhow::anyhow!(e))?;
+                    println!(
+                        "已转换 {}/{} → {}；备份: {}",
+                        plan.project, plan.group, plan.to, report.backup
+                    );
+                    for w in &report.warnings {
+                        eprintln!("[警告] {w}");
+                    }
+                    Ok(0)
+                }
                 SchemaAction::DeleteNode { group, name } => {
                     crate::actions::schema::run_schema_delete_node(&mut engine, group, name)?;
                     println!("已删除: {}/{}", group, name);

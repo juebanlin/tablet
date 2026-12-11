@@ -21,6 +21,31 @@ pub struct ExcelNodeSpec {
     pub fields: Vec<crate::excel_mapping::MappedField>,
 }
 
+/// 组存储格式转换的预检结果（GUI 确认框 / CLI 提示用）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GroupConvertPlan {
+    pub project: String,
+    pub group: String,
+    pub from: String,
+    pub to: String,
+    pub nodes: usize,
+    pub rows: usize,
+    pub private_columns: usize,
+    /// xlsx → tbl 时会丢失的非节点 sheet。
+    pub private_sheets: Vec<String>,
+    /// tbl → xlsx 时源目录里的非 .tbl 文件（非空则拒绝转换）。
+    pub extra_files: Vec<String>,
+}
+
+/// 组存储格式转换结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GroupConvertReport {
+    pub backup: String,
+    pub nodes: usize,
+    pub dropped_private_sheets: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
 /// 把一条 ValidationError 格式化为日志行（统一 B 格式：`位置:[内容] -> 原因`）：
 /// - Table 表头：`[验证] group/node 表头第N行X列:[field] -> message`
 ///   N = 1 desc / 2 export / 3 type / 4 field（与 UI 表头从上到下一致）
@@ -517,6 +542,44 @@ fn normalize_for_compare(s: &str) -> std::borrow::Cow<'_, str> {
 ///
 /// 第四个元素是给「xlsx 组保存冲突 / 被 Excel 占用」这类**整组写不进去**的情况用的：
 /// 调用方据此让 `save_all` 返回 false，别对外声称"已保存"。
+/// 转换前把源文件/目录备份到 `<workdir>/.data/backup/<project>/<group>-<timestamp>/`。
+fn backup_group(project: &Project, group: &Group) -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let root = crate::local_state::data_dir(&project.workdir)
+        .join("backup")
+        .join(&project.schema.meta.id)
+        .join(format!("{}-{}", group.name, stamp));
+    std::fs::create_dir_all(&root).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    if group.is_xlsx() {
+        let src = group.book_path();
+        let dst = root.join(format!("{}.xlsx", group.name));
+        std::fs::copy(&src, &dst)
+            .map_err(|e| format!("备份 {} 失败: {e}", src.display()))?;
+    } else {
+        copy_dir_all(&group.dir, &root)
+            .map_err(|e| format!("备份 {} 失败: {e}", group.dir.display()))?;
+    }
+    Ok(root)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let out = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_all(&path, &out)?;
+        } else {
+            std::fs::copy(&path, &out)?;
+        }
+    }
+    Ok(())
+}
+
 fn save_project_files(project: &mut Project) -> (usize, usize, Vec<String>, bool) {
     let mut count = 0;
     let mut deleted = 0;
@@ -5235,6 +5298,244 @@ impl ProjectEngine {
         Ok(())
     }
 
+    // ── 存储格式转换（tbl ↔ xlsx）────────────────────────────
+
+    /// 预检：目标格式、路径冲突、私有 sheet / 额外文件。
+    pub fn plan_group_conversion(
+        &self,
+        project_id: &str,
+        group_name: &str,
+        target: GroupStorage,
+    ) -> Result<GroupConvertPlan, String> {
+        let project = self
+            .find_project(project_id)
+            .ok_or_else(|| format!("Project 不存在: {project_id}"))?;
+        if project.is_dirty() {
+            return Err("项目有未保存改动，请先保存再转换".to_string());
+        }
+        let group = project
+            .groups
+            .iter()
+            .find(|g| g.name == group_name)
+            .ok_or_else(|| format!("分组不存在: {group_name}"))?;
+        if group.storage == target {
+            return Err(format!("分组 '{}' 已经是 {} 组", group_name, target.as_str()));
+        }
+        let data_dir = project.data_dir();
+        let mut private_sheets = Vec::new();
+        let mut extra_files = Vec::new();
+        match target {
+            GroupStorage::Tbl => {
+                let book = group.book_path();
+                if !book.is_file() {
+                    return Err(format!("工作簿不存在: {}", book.display()));
+                }
+                let dir = data_dir.join(&group.name);
+                if dir.exists() {
+                    return Err(format!("目标目录已存在: {}", dir.display()));
+                }
+                let wb = umya_spreadsheet::reader::xlsx::lazy_read(&book)
+                    .map_err(|e| format!("读取工作簿失败: {e}"))?;
+                let node_names: HashSet<&str> = group
+                    .tables
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .chain(group.constants.iter().map(|c| c.name.as_str()))
+                    .chain(group.enums.iter().map(|e| e.name.as_str()))
+                    .collect();
+                for sheet in wb.sheet_collection_no_check() {
+                    let name = sheet.name();
+                    if name != "_empty" && !node_names.contains(name) {
+                        private_sheets.push(name.to_string());
+                    }
+                }
+            }
+            GroupStorage::Xlsx => {
+                let dir = project.data_dir().join(&group.name);
+                if !dir.is_dir() {
+                    return Err(format!("分组目录不存在: {}", dir.display()));
+                }
+                let book = data_dir.join(format!("{}.xlsx", group.name));
+                if book.exists() {
+                    return Err(format!("目标工作簿已存在: {}", book.display()));
+                }
+                let entries = std::fs::read_dir(&dir)
+                    .map_err(|e| format!("读取分组目录失败: {e}"))?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let is_tbl = path.is_file()
+                        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tbl"));
+                    if !is_tbl {
+                        extra_files.push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        let nodes = group.tables.len() + group.constants.len() + group.enums.len();
+        let rows = group.tables.iter().map(|t| t.records.len()).sum::<usize>()
+            + group.constants.iter().map(|c| c.entries.len()).sum::<usize>()
+            + group.enums.iter().map(|e| e.entries.len()).sum::<usize>();
+        let private_columns = group
+            .tables
+            .iter()
+            .map(|t| t.schema.fields.iter().filter(|f| f.is_aux()).count())
+            .sum();
+        Ok(GroupConvertPlan {
+            project: project_id.to_string(),
+            group: group_name.to_string(),
+            from: group.storage.as_str().to_string(),
+            to: target.as_str().to_string(),
+            nodes,
+            rows,
+            private_columns,
+            private_sheets,
+            extra_files,
+        })
+    }
+
+    /// 转换组存储格式。转换前项目必须已保存；成功后立即落盘，失败回滚。
+    pub fn convert_group_storage(
+        &mut self,
+        project_id: &str,
+        group_name: &str,
+        target: GroupStorage,
+        drop_private_sheets: bool,
+    ) -> Result<GroupConvertReport, String> {
+        let plan = self.plan_group_conversion(project_id, group_name, target)?;
+        if !plan.private_sheets.is_empty() && !drop_private_sheets {
+            return Err(format!(
+                "工作簿里有非节点 sheet（{}），转换为 .tbl 组会丢失；确认后传 drop_private_sheets=true",
+                plan.private_sheets.join(", ")
+            ));
+        }
+        if !plan.extra_files.is_empty() {
+            return Err(format!(
+                "分组目录里有非 .tbl 文件（{}），请先清理后再转换",
+                plan.extra_files.join(", ")
+            ));
+        }
+
+        let project = self
+            .find_project(project_id)
+            .ok_or_else(|| format!("Project 不存在: {project_id}"))?;
+        let group = project
+            .groups
+            .iter()
+            .find(|g| g.name == group_name)
+            .ok_or_else(|| format!("分组不存在: {group_name}"))?;
+        let backup = backup_group(project, group)?;
+        let snapshot = group.clone();
+        let source_path = match target {
+            GroupStorage::Tbl => group.book_path(),
+            GroupStorage::Xlsx => group.dir.clone(),
+        };
+        let data_dir = project.data_dir();
+        let target_dir = data_dir.join(group_name);
+        let target_book = data_dir.join(format!("{}.xlsx", group_name));
+
+        let result = (|| -> Result<GroupConvertReport, String> {
+            {
+                let project = self
+                    .find_project_mut(project_id)
+                    .ok_or_else(|| format!("Project 不存在: {project_id}"))?;
+                let group = project
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.name == group_name)
+                    .ok_or_else(|| format!("分组不存在: {group_name}"))?;
+                match target {
+                    GroupStorage::Tbl => {
+                        group.storage = GroupStorage::Tbl;
+                        group.dir = target_dir.clone();
+                        group.is_new = true;
+                        group.book_stamp = None;
+                        for t in &mut group.tables {
+                            t.path = target_dir.join(format!("{}.tbl", t.name));
+                            t.dirty = true;
+                            t.saved = false;
+                        }
+                        for c in &mut group.constants {
+                            c.path = target_dir.join(format!("{}.tbl", c.name));
+                            c.dirty = true;
+                            c.saved = false;
+                        }
+                        for e in &mut group.enums {
+                            e.path = target_dir.join(format!("{}.tbl", e.name));
+                            e.dirty = true;
+                            e.saved = false;
+                        }
+                    }
+                    GroupStorage::Xlsx => {
+                        group.storage = GroupStorage::Xlsx;
+                        group.dir = data_dir.clone();
+                        group.is_new = true;
+                        group.book_stamp = None;
+                        for t in &mut group.tables {
+                            t.path = target_book.clone();
+                            t.dirty = true;
+                            t.saved = false;
+                        }
+                        for c in &mut group.constants {
+                            c.path = target_book.clone();
+                            c.dirty = true;
+                            c.saved = false;
+                        }
+                        for e in &mut group.enums {
+                            e.path = target_book.clone();
+                            e.dirty = true;
+                            e.saved = false;
+                        }
+                    }
+                }
+                project.resync_schema();
+            }
+
+            if !self.save_project(project_id) {
+                return Err("保存失败：请查看日志中的校验或写盘错误".to_string());
+            }
+
+            let mut warnings = Vec::new();
+            let source = source_path;
+            match target {
+                GroupStorage::Tbl => {
+                    if let Err(e) = std::fs::remove_file(&source) {
+                        warnings.push(format!("源工作簿删除失败: {}（{}）", source.display(), e));
+                    }
+                }
+                GroupStorage::Xlsx => {
+                    if let Err(e) = std::fs::remove_dir_all(&source) {
+                        warnings.push(format!("源分组目录删除失败: {}（{}）", source.display(), e));
+                    }
+                }
+            }
+            Ok(GroupConvertReport {
+                backup: backup.display().to_string(),
+                nodes: plan.nodes,
+                dropped_private_sheets: plan.private_sheets,
+                warnings,
+            })
+        })();
+
+        if result.is_err() {
+            // 回滚内存与目标产物；源文件在 save 成功前从未删除。
+            if let Some(project) = self.find_project_mut(project_id) {
+                if let Some(slot) = project.groups.iter_mut().find(|g| g.name == group_name) {
+                    *slot = snapshot;
+                }
+                project.resync_schema();
+            }
+            match target {
+                GroupStorage::Tbl => {
+                    let _ = std::fs::remove_dir_all(&target_dir);
+                }
+                GroupStorage::Xlsx => {
+                    let _ = std::fs::remove_file(&target_book);
+                }
+            }
+        }
+        result
+    }
+
     /// 保存指定 Project 的所有改动；其它 Project 不动。
     /// 不通过验证则放弃保存。
     pub fn save_project(&mut self, project_id: &str) -> bool {
@@ -7576,6 +7877,36 @@ package = \"com.user.kept\"
         assert!(p.is_dirty(), "项目该亮 🟡");
         assert!(!p.schema_changed(), "但 project.tblmanifest 一个字都不用动");
         assert!(engine.is_project_dirty(&pid), "关项目前的「有未保存改动」也应当为真");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn convert_group_storage_round_trip() {
+        let (dir, mut engine) = engine_with_saved_node("convert_storage", "g", "T");
+        let pid = engine.active_project_id().unwrap().to_string();
+        let data = config_dir(&dir);
+
+        engine
+            .convert_group_storage(&pid, "g", GroupStorage::Xlsx, false)
+            .expect("tbl → xlsx");
+        assert!(data.join("g.xlsx").is_file());
+        assert!(!data.join("g").exists(), "tbl 目录应被删除");
+        let manifest = std::fs::read_to_string(
+            dir.join("projects/p1").join(crate::project::PROJECT_MANIFEST_FILE),
+        )
+        .unwrap();
+        assert!(manifest.contains("[g/T] table xlsx"), "{}", manifest);
+
+        engine
+            .convert_group_storage(&pid, "g", GroupStorage::Tbl, false)
+            .expect("xlsx → tbl");
+        assert!(data.join("g/T.tbl").is_file());
+        assert!(!data.join("g.xlsx").exists(), "xlsx 应被删除");
+        let project = engine.find_project(&pid).unwrap();
+        let group = project.groups.iter().find(|g| g.name == "g").unwrap();
+        assert!(!group.is_xlsx());
+        assert_eq!(group.tables[0].records[0][0], "1");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

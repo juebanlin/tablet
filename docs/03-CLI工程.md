@@ -796,6 +796,26 @@ tablet-cli schema delete-group --name temp
 tablet-cli schema delete-node --group hero --name HeroOld
 ```
 
+#### `schema convert-group`
+
+在 `.tbl` 组和 xlsx 组之间原地转换；项目必须已保存，成功后立即落盘。
+
+```bash
+# 预检（不落盘）
+tablet-cli schema convert-group --group hero --storage tbl --dry-run
+
+# tbl → xlsx
+tablet-cli schema convert-group --group hero --storage xlsx
+
+# xlsx → tbl；有非节点 sheet 时必须显式确认丢弃
+tablet-cli schema convert-group --group hero --storage tbl --drop-private-sheets
+```
+
+- 转换前自动备份到 `.data/backup/<project>/<group>-<timestamp>/`；
+- xlsx → tbl：私有列保留为 `@aux`，非节点 sheet 需 `--drop-private-sheets` 才会丢弃；Excel 样式/合并/列宽/颜色不保留；
+- tbl → xlsx：私有列还原为工作簿列；源目录里的非 `.tbl` 文件会阻止转换；
+- 转换失败回滚，源文件在成功保存前不会删除。
+
 ---
 
 ### 8.3 export — 数据导出

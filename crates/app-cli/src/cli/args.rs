@@ -379,6 +379,20 @@ pub enum SchemaAction {
         #[arg(long)]
         name: String,
     },
+    /// 转换分组存储格式（tbl ↔ xlsx）
+    ConvertGroup {
+        #[arg(long)]
+        group: String,
+        /// 目标存储：tbl 或 xlsx
+        #[arg(long, value_name = "tbl|xlsx")]
+        storage: String,
+        /// xlsx → tbl 时确认丢弃非节点 sheet
+        #[arg(long)]
+        drop_private_sheets: bool,
+        /// 只打印预检，不执行转换
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 // ─── excel ─────────────────────────────────────────────────────────────────

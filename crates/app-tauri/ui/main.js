@@ -956,6 +956,7 @@ function showContextMenu(x, y, items) {
 }
 
 let modalResolve = null;
+let modalRequireConfirm = false;
 
 let modalValidator = null;
 let modalValidateSeq = 0;
@@ -977,13 +978,14 @@ async function runModalValidation() {
   $("modal-ok").disabled = !!err;
 }
 
-function openModal({ title, message, input = true, value = "", placeholder = "", xlsx = false, validate = null }) {
+function openModal({ title, message, input = true, value = "", placeholder = "", xlsx = false, validate = null, confirmLabel = null, requireConfirm = false }) {
   return new Promise((resolve) => {
     modalResolve = resolve;
     modalValidator = validate;
+    modalRequireConfirm = requireConfirm;
     $("modal-error").hidden = true;
     $("modal-error").textContent = "";
-    $("modal-ok").disabled = false;
+    $("modal-ok").disabled = !!requireConfirm;
     $("modal-input").value = value;
     if (validate) runModalValidation();
     $("modal-title").textContent = title;
@@ -995,6 +997,9 @@ function openModal({ title, message, input = true, value = "", placeholder = "",
     field.placeholder = placeholder;
     $("modal-xlsx-row").hidden = !xlsx;
     $("modal-xlsx").checked = false;
+    $("modal-confirm-row").hidden = !confirmLabel;
+    $("modal-confirm-label").textContent = confirmLabel || "";
+    $("modal-confirm").checked = false;
     $("modal").hidden = false;
     if (input) {
       field.focus();
@@ -1008,6 +1013,7 @@ function openModal({ title, message, input = true, value = "", placeholder = "",
 function closeModal(result) {
   $("modal").hidden = true;
   modalValidator = null;
+  modalRequireConfirm = false;
   modalValidateSeq++;
   $("modal-ok").disabled = false;
   const r = modalResolve;
@@ -1017,8 +1023,11 @@ function closeModal(result) {
 
 function initModals() {
   $("modal-ok").addEventListener("click", () =>
-    closeModal({ value: $("modal-input").value.trim(), xlsx: $("modal-xlsx").checked }),
+    closeModal({ value: $("modal-input").value.trim(), xlsx: $("modal-xlsx").checked, confirm: $("modal-confirm").checked }),
   );
+  $("modal-confirm").addEventListener("change", (e) => {
+    if (modalRequireConfirm) $("modal-ok").disabled = !e.target.checked;
+  });
   $("modal-cancel").addEventListener("click", () => closeModal(null));
   $("modal-input").addEventListener("input", () => {
     if (modalValidator) runModalValidation();
@@ -1283,6 +1292,11 @@ function groupMenu(t) {
       action: () => runOp("reload_group", { project: t.project, group: t.group }),
     });
   }
+  const projectRow = state.snapshot?.tree.find(
+    (r) => r.kind === "project" && r.project === t.project,
+  );
+  // 转换会改文件布局并刷新 manifest：项目必须已保存且无校验标记。
+  const canConvert = !locked && !!projectRow && !projectRow.mark;
 
   return [
     {
@@ -1300,6 +1314,16 @@ function groupMenu(t) {
       action: () => univerEdit(t.project, t.group),
     },
     { label: "Excel", children: excelItems },
+    ...(canConvert
+      ? [{
+          label: "存储格式",
+          children: [
+            xlsx
+              ? { label: "转换为 .tbl 组…", action: () => convertGroupFlow(t, "tbl") }
+              : { label: "转换为 Excel 组…", action: () => convertGroupFlow(t, "xlsx") },
+          ],
+        }]
+      : []),
     { label: "复制 Group", action: () => runOp("copy_group", { project: t.project, group: t.group }) },
     {
       label: "粘贴",
@@ -1321,6 +1345,53 @@ function groupMenu(t) {
     },
     { label: "删除", danger: true, disabled: locked, action: () => deleteGroup(t.project, t.group) },
   ];
+}
+
+async function convertGroupFlow(t, target) {
+  try {
+    const plan = await invoke("group_convert_plan", {
+      project: t.project,
+      group: t.group,
+      target,
+    });
+    if (plan.extra_files.length) {
+      toast(`目录里有非 .tbl 文件，请先清理：${plan.extra_files.join("、")}`, "error");
+      return;
+    }
+    const lines = [
+      `${plan.project}/${plan.group}：${plan.from} → ${plan.to}`,
+      `节点 ${plan.nodes} 个，数据 ${plan.rows} 行，私有列 ${plan.private_columns} 个`,
+      target === "tbl"
+        ? "私有列会保留为 @aux；Excel 样式 / 合并 / 列宽 / 颜色不会保留。"
+        : "私有列会还原为工作簿列；新工作簿使用默认样式。",
+      "转换前会自动备份到 .data/backup/，转换后立即落盘。",
+    ];
+    if (plan.private_sheets.length) {
+      lines.push(`警告：${plan.private_sheets.length} 个非节点 sheet 会丢失：${plan.private_sheets.join("、")}`);
+    }
+    const result = await openModal({
+      title: target === "tbl" ? "转换为 .tbl 组" : "转换为 Excel 组",
+      message: lines.join("\n"),
+      input: false,
+      confirmLabel: plan.private_sheets.length
+        ? `我确认丢弃 ${plan.private_sheets.length} 个非节点 sheet`
+        : null,
+      requireConfirm: plan.private_sheets.length > 0,
+    });
+    if (!result) return;
+    const report = await invoke("group_convert_storage", {
+      project: t.project,
+      group: t.group,
+      target,
+      dropPrivateSheets: plan.private_sheets.length > 0 && !!result.confirm,
+    });
+    applySnapshot(await invoke("snapshot"));
+    toast(`已转换为 ${target === "tbl" ? ".tbl" : "Excel"} 组`, "ok");
+    addLocalLog(0, `[存储格式] ${plan.project}/${plan.group} → ${target}；备份: ${report.backup}`);
+  } catch (e) {
+    toast(String(e), "error");
+    addLocalLog(2, String(e));
+  }
 }
 
 function nodeMenu(t) {

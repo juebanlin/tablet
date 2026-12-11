@@ -95,7 +95,7 @@ Slint 和 Web 是两套完全不同的 UI 机制。旧 Slint 源码里大量写�
 - 公式栏、状态栏、日志过滤与 tab 切换
 - **真实数据**：Tauri command 直连 `tablet_core::ops::ProjectEngine`（项目树、表格投影、保存/撤销/重做/重新加载/验证）
 - **右键菜单**：项目 / 组 / 节点 / 表格单元格、行号、列字母；项目 / 组 / 节点的动作按用途分组，导出 / 导入 / 新建 / 粘贴用子菜单；三级都提供「打开所在目录」。
-- **节点增删改**：新建 Group（tbl / xlsx）、新建 Table·Constant·Enum、重命名、复制/粘贴、软删除、还原到已保存
+- **节点增删改**：新建 Group（tbl / xlsx）、新建 Table·Constant·Enum、重命名、复制/粘贴、软删除、还原到已保存；组右键「存储格式」可在 tbl ↔ xlsx 之间原地转换（转换前自动备份到 `.data/backup/`，项目必须已保存；xlsx → tbl 时私有列保留、非节点 sheet 需确认丢弃）
 - **表格行列操作**：右键插入/删除行、插入/删除列
 - **新建项目**：空项目 / 内置·本地模板 / `.tblschema` 文件三种来源；新建后进入内存态（Pending），保存时落盘
 - **项目设置**：身份（项目 ID 只读、名称、分类、版本）、分隔符（34 项 + 恢复默认）、导出（编码/换行/JSON·XML 空值、BIN 整包/按节点拆分开关、服务端数据目录与各语言包名·输出目录·自定义区间、客户端 Lua/GDScript/TS/Unity/Godot 输出）、校验策略（error/warn/info → block/report/ignore）；保存后自动重算校验

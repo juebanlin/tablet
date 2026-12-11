@@ -226,6 +226,9 @@ max_level|int|100|cs|等级上限
   - 文本镜像不含私有列；导入时私有列按原列号原样保留；manifest 里的规则 / `@display` 也保持原值。
 - 建组：`schema add-group --name G --storage xlsx`；之后 `add-table` / `add-constant` / `add-enum`
   自动落成 sheet（节点名 = sheet 名，必须 PascalCase 且 ≤31 字符）。
+- 已有组可原地换存储：`schema convert-group --group G --storage tbl|xlsx`（项目必须已保存；
+  xlsx → tbl 时私有列保留为 `@aux`，非节点 sheet 要 `--drop-private-sheets`，样式会丢；
+  转换前自动备份到 `.data/backup/`）。
 - 同一工作区已有 tablet 进程持锁时 CLI 会拒绝执行（`util` / `list-templates` 除外）。
 
 ## 五之三、校验规则（`# @rule`）

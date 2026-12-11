@@ -237,6 +237,27 @@ fn rename_node(
 }
 
 #[tauri::command]
+fn group_convert_plan(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    group: String,
+    target: String,
+) -> Result<tablet_core::ops::GroupConvertPlan, String> {
+    lock(&state)?.plan_group_conversion(&project, &group, &target)
+}
+
+#[tauri::command]
+fn group_convert_storage(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    group: String,
+    target: String,
+    drop_private_sheets: bool,
+) -> Result<tablet_core::ops::GroupConvertReport, String> {
+    lock(&state)?.convert_group_storage(&project, &group, &target, drop_private_sheets)
+}
+
+#[tauri::command]
 fn delete_group(
     state: tauri::State<'_, AppState>,
     project: String,
@@ -1117,6 +1138,8 @@ fn run_gui(workdir_arg: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             rename_group,
             rename_node,
             delete_group,
+            group_convert_plan,
+            group_convert_storage,
             delete_node,
             copy_node,
             copy_group,

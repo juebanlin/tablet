@@ -683,7 +683,7 @@ button { cursor: default; }
   box-shadow: var(--shadow-lg);
 }
 .modal-title { font-size: var(--fs-lg); font-weight: 600; margin-bottom: 14px; }
-.modal-message { color: var(--text-2); font-size: var(--fs-sm); margin-bottom: 12px; }
+.modal-message { color: var(--text-2); font-size: var(--fs-sm); margin-bottom: 12px; white-space: pre-line; }
 .modal-input { width: 100%; margin-bottom: 10px; }
 .modal-error { color: var(--danger); font-size: var(--fs-sm); margin: 6px 0 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

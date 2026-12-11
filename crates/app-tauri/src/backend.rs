@@ -3621,6 +3621,47 @@ impl Backend {
         })
     }
 
+    // ── 存储格式转换（tbl ↔ xlsx）────────────────────────────
+    pub fn plan_group_conversion(
+        &self,
+        project: &str,
+        group: &str,
+        target: &str,
+    ) -> Result<tablet_core::ops::GroupConvertPlan, String> {
+        let target = match target {
+            "tbl" => GroupStorage::Tbl,
+            "xlsx" => GroupStorage::Xlsx,
+            other => return Err(format!("未知存储格式: {other}（只支持 tbl / xlsx）")),
+        };
+        self.engine.plan_group_conversion(project, group, target)
+    }
+
+    pub fn convert_group_storage(
+        &mut self,
+        project: &str,
+        group: &str,
+        target: &str,
+        drop_private_sheets: bool,
+    ) -> Result<tablet_core::ops::GroupConvertReport, String> {
+        self.ensure_group_unlocked(project, group)?;
+        let target = match target {
+            "tbl" => GroupStorage::Tbl,
+            "xlsx" => GroupStorage::Xlsx,
+            other => return Err(format!("未知存储格式: {other}（只支持 tbl / xlsx）")),
+        };
+        let report = self
+            .engine
+            .convert_group_storage(project, group, target, drop_private_sheets)?;
+        self.engine.ui_log(format!(
+            "[{}] 已转换分组 {} → {}；备份: {}",
+            project, group, target.as_str(), report.backup
+        ));
+        for warning in &report.warnings {
+            self.engine.warn_log(warning.clone());
+        }
+        Ok(report)
+    }
+
     pub fn delete_group(&mut self, project: &str, group: &str) {
         let _ = self.engine.set_active_by_id(project);
         self.engine.delete_group(group);

@@ -174,6 +174,9 @@ tablet-cli excel import --group hero --file hero.xlsx
 # CLI / AI 文本镜像：导出 .tbl → 编辑 → 回写
 tablet-cli excel export-tbl --group hero [--include HeroBase,HeroType] [-o hero-tbl/]
 tablet-cli excel import-tbl --group hero --dir hero-tbl/ [--node HeroBase]
+
+# 整组换存储格式（项目必须先保存；xlsx → tbl 的私有 sheet 要显式丢弃）
+tablet-cli schema convert-group --group hero --storage tbl|xlsx [--drop-private-sheets] [--dry-run]
 ```
 
 - `excel import`：按表头更新**已有 Table 节点的字段结构**和数据；sheet 集合必须与组内节点完全一致，不能增删节点。

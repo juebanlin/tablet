@@ -343,6 +343,8 @@ Enum sheet（1 行表头）
 - **不要手写这个文件**：二进制、且要保留样式。用 `tablet-cli schema` / `tablet-cli excel` 生成或往返。
 - CLI / AI 改数据或已有节点的结构：`excel export-tbl --group G -o <dir>` 导出 `.tbl` 文本镜像，
   改完 `excel import-tbl --group G --dir <dir>` 回写；只更新已有节点，保留工作簿样式、私有列和私有 sheet。
+- 整组换存储：`schema convert-group --group G --storage tbl|xlsx`。私有列在 `.tbl` 里是 `@aux`；
+  非节点 sheet 转 `.tbl` 时必须显式丢弃；Excel 样式不保留，转换前会备份到 `.data/backup/`。
 
 ---
 
