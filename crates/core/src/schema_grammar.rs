@@ -550,22 +550,30 @@ pub(crate) fn parse_section_header(line: &str, line_num: usize) -> Result<Schema
         "table" => SchemaMode::Table,
         "constant" => SchemaMode::Constant,
         "enum" => SchemaMode::Enum,
-        _ => bail!("line {}: mode must be 'table' / 'constant' / 'enum'", line_num + 1),
+        "struct" => SchemaMode::Struct,
+        _ => bail!("line {}: mode must be 'table' / 'constant' / 'enum' / 'struct'", line_num + 1),
     };
 
     // 后端标记：只认 `xlsx`（默认 tbl）。`index=` 是历史选项，继续忽略；
     // 其它未知 token 直接报错，避免把拼错的 `xls` 当注释吞掉。
     let mut storage = GroupStorage::Tbl;
+    let mut struct_encoding = crate::model::StructEncoding::Flat;
     for opt in parts.iter().skip(1) {
         if *opt == "xlsx" {
             storage = GroupStorage::Xlsx;
-        } else if opt.starts_with("index=") {
-            // index 永远是 id（@01.10），保留兼容旧模板
         } else if *opt == "tbl" {
             storage = GroupStorage::Tbl;
+        } else if *opt == "flat" || *opt == "json" {
+            if mode != SchemaMode::Struct {
+                bail!("line {}: 只有 struct 段可以写 flat / json", line_num + 1);
+            }
+            struct_encoding = crate::model::StructEncoding::parse(opt)
+                .expect("flat/json 已匹配");
+        } else if opt.starts_with("index=") {
+            // index 永远是 id（@01.10），保留兼容旧模板
         } else {
             bail!(
-                "line {}: 未知 section 选项 {:?}（只支持 xlsx / tbl）",
+                "line {}: 未知 section 选项 {:?}（只支持 xlsx / tbl；struct 还可写 flat / json）",
                 line_num + 1, opt
             );
         }
@@ -580,6 +588,7 @@ pub(crate) fn parse_section_header(line: &str, line_num: usize) -> Result<Schema
         display: None,
 
         rules: Vec::new(),
+        struct_encoding,
     })
 }
 
@@ -605,9 +614,10 @@ pub(crate) fn validate_storage_consistency(sections: &[SchemaSection]) -> Result
 pub(crate) fn write_section_header(s: &mut String, sec: &SchemaSection) {
     use std::fmt::Write;
     let mode = match sec.mode {
-        SchemaMode::Table => "table",
-        SchemaMode::Constant => "constant",
-        SchemaMode::Enum => "enum",
+        SchemaMode::Table => "table".to_string(),
+        SchemaMode::Constant => "constant".to_string(),
+        SchemaMode::Enum => "enum".to_string(),
+        SchemaMode::Struct => format!("struct {}", sec.struct_encoding.as_str()),
     };
     match sec.storage {
         GroupStorage::Tbl => { writeln!(s, "[{}/{}] {}", sec.group, sec.name, mode).unwrap(); }

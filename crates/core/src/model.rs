@@ -754,6 +754,7 @@ pub struct Group {
     pub tables: Vec<Table>,
     pub constants: Vec<Constant>,
     pub enums: Vec<EnumDef>,
+    pub structs: Vec<StructDef>,
     pub is_new: bool,
     /// 存储后端（@02.27）。Tbl 组用不到 workbook 路径，Xlsx 组由 [`Group::book_path`] 推导。
     pub storage: GroupStorage,
@@ -781,6 +782,7 @@ impl Group {
             || self.tables.iter().any(|t| node_pending(t.deleted, t.saved, t.schema_changed()))
             || self.constants.iter().any(|c| node_pending(c.deleted, c.saved, c.schema_changed()))
             || self.enums.iter().any(|e| node_pending(e.deleted, e.saved, e.schema_changed()))
+            || self.structs.iter().any(|s| node_pending(s.deleted, s.saved, s.schema_changed()))
     }
 
     /// UI 树投影用：连「只改了数据」也算（那个格子确实要写进 .tbl）。
@@ -790,6 +792,7 @@ impl Group {
             || self.tables.iter().any(|t| node_pending(t.deleted, t.saved, t.dirty))
             || self.constants.iter().any(|c| node_pending(c.deleted, c.saved, c.dirty))
             || self.enums.iter().any(|e| node_pending(e.deleted, e.saved, e.dirty))
+            || self.structs.iter().any(|s| node_pending(s.deleted, s.saved, s.dirty))
     }
 }
 
@@ -1050,6 +1053,83 @@ pub struct EnumEntry {
     pub desc: String,
 }
 
+/// Struct 的单元格编码方式（@21）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StructEncoding {
+    /// 普通 Struct：字段按位置用 `Struct.field` 分隔。
+    #[default]
+    Flat,
+    /// JSON Struct：值用标准 JSON 对象表示。
+    Json,
+}
+
+impl StructEncoding {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "flat" | "" => Some(Self::Flat),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Json => "json",
+        }
+    }
+}
+
+/// Struct 字段：只描述形状，不带 export / aux。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StructField {
+    pub name: String,
+    pub desc: String,
+    pub tbl_type: String,
+}
+
+/// Struct 定义：`#mode struct` 的 `.tbl` 文件，或 xlsx 里的 Struct sheet。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    /// 上次落盘时的名字。语义同 [`Table::original_name`]。
+    pub original_name: String,
+    pub path: PathBuf,
+    pub encoding: StructEncoding,
+    /// 上次落盘时的编码。
+    pub original_encoding: StructEncoding,
+    pub fields: Vec<StructField>,
+    /// 上次落盘时的字段快照。
+    pub original_fields: Vec<StructField>,
+    pub dirty: bool,
+    pub deleted: bool,
+    pub saved: bool,
+}
+
+impl StructDef {
+    /// 影响 `project.tblmanifest` 的改动：名字 / 编码变化。
+    ///
+    /// 字段行不写进 manifest，但 `.tbl` / xlsx 自己会写，所以字段变化不算 schema 变更。
+    pub fn schema_changed(&self) -> bool {
+        self.original_name != self.name || self.original_encoding != self.encoding
+    }
+
+    pub fn update_dirty(&mut self) {
+        self.dirty = self.fields != self.original_fields || self.schema_changed();
+    }
+
+    pub fn revert_to_saved(&mut self) {
+        self.fields = self.original_fields.clone();
+        self.encoding = self.original_encoding;
+        self.name = self.original_name.clone();
+        self.update_dirty();
+    }
+
+    pub fn revertable(&self) -> bool {
+        self.saved && self.dirty
+    }
+}
+
 /// 节点种类。树、剪贴板、撤销快照都用它标识「这是哪种节点」。
 ///
 /// 放在 model 而不是 ops：它是纯领域类型，引擎和撤销栈都依赖它，
@@ -1059,6 +1139,7 @@ pub enum NodeKind {
     Table,
     Constant,
     Enum,
+    Struct,
 }
 
 /// 节点的深拷贝载荷：粘贴和撤销快照共用。
@@ -1070,6 +1151,7 @@ pub enum NodeBody {
     Table(Table),
     Constant(Constant),
     Enum(EnumDef),
+    Struct(StructDef),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1180,6 +1262,7 @@ mod section_order_tests {
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: Default::default(),
         }
     }
 

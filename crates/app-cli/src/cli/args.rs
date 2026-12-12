@@ -351,6 +351,19 @@ pub enum SchemaAction {
         #[arg(long = "entry", value_name = "ID:NAME[:DESC]", required = true)]
         entries: Vec<String>,
     },
+    /// 添加 Struct
+    AddStruct {
+        #[arg(long)]
+        group: String,
+        #[arg(long)]
+        name: String,
+        /// Struct 编码：flat（默认）或 json
+        #[arg(long, value_name = "flat|json", default_value = "flat")]
+        encoding: String,
+        /// 字段定义，格式 `NAME:TYPE[:DESC]`，可重复；至少一个
+        #[arg(long = "field", value_name = "NAME:TYPE[:DESC]", required = true)]
+        fields: Vec<String>,
+    },
     /// 重命名分组
     RenameGroup {
         #[arg(long)]

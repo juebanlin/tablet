@@ -3,6 +3,9 @@ package {{PACKAGE}};
 public class SepConfig {
     public String list = ";";
     public String set = ";";
+    public String structField = ",";
+    public String listStructList = ";";
+    public String listStructField = ",";
     public String tuple2 = ",";
     public String tuple3 = ",";
     public String tuple4 = ",";
@@ -41,6 +44,9 @@ public class SepConfig {
         if (map == null || map.isEmpty()) return c;
         c.list = getAny(map, c.list, "list", "sep_list");
         c.set = getAny(map, c.set, "set", "sep_set");
+        c.structField = getAny(map, c.structField, "struct_field", "sep_struct_field");
+        c.listStructList = getAny(map, c.listStructList, "list_struct_list", "sep_list_struct_list");
+        c.listStructField = getAny(map, c.listStructField, "list_struct_field", "sep_list_struct_field");
         c.tuple2 = getAny(map, c.tuple2, "tuple2", "sep_tuple2");
         c.tuple3 = getAny(map, c.tuple3, "tuple3", "sep_tuple3");
         c.tuple4 = getAny(map, c.tuple4, "tuple4", "sep_tuple4");

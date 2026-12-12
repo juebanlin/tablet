@@ -55,12 +55,12 @@ async function until(expr, label, timeout = 10000) {
     excel: !document.getElementById('excel-transfer').hidden,
     map: !document.getElementById('excel-map').hidden,
     errors: [
-      document.getElementById('schema-error').textContent,
-      document.getElementById('excel-error').textContent,
-      document.getElementById('em-error').textContent
+      document.getElementById('schema-error')?.textContent || '',
+      document.getElementById('excel-error')?.textContent || '',
+      document.getElementById('em-error')?.textContent || ''
     ],
-    schemaResult: document.getElementById('schema-result').textContent,
-    excelResult: document.getElementById('excel-result').textContent
+    schemaResult: document.getElementById('schema-result')?.textContent || '',
+    excelResult: document.getElementById('excel-result')?.textContent || ''
   })`);
   console.log("DIAG", diag);
   throw new Error(`超时: ${label}`);
@@ -72,19 +72,24 @@ function check(name, cond, detail) {
   if (!cond) console.log(`FAIL ${name}:`, JSON.stringify(detail));
 }
 
-async function openProjectMenu(label) {
+async function openProjectMenu(...labels) {
   await evalJs(`(() => {
     const el = document.querySelectorAll('.tree-item')[0];
     const r = el.getBoundingClientRect();
     el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8 }));
   })()`);
   await sleep(200);
-  await evalJs(`(() => {
-    const el = [...document.querySelectorAll('.ctx-item')].find(e => e.textContent.includes(${JSON.stringify(label)}));
-    if (!el) return false;
-    el.click();
-    return true;
-  })()`);
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i];
+    const ok = await evalJs(`(() => {
+      const el = [...document.querySelectorAll('.ctx-item')].find(e => e.textContent.includes(${JSON.stringify(label)}));
+      if (!el) return false;
+      el.click();
+      return true;
+    })()`);
+    if (!ok) throw new Error(`找不到菜单项: ${labels.slice(0, i + 1).join(" > ")}`);
+    if (i < labels.length - 1) await sleep(80);
+  }
 }
 
 async function openGroupMenu(group, label) {
@@ -106,7 +111,7 @@ await send("Runtime.enable");
 await until(`!!(window.__tt && __tt.state.snapshot)`, "首份快照");
 
 // 1. Schema 导出（节点树 + metadata）
-await openProjectMenu("导出 Schema");
+await openProjectMenu("导出", "导出 Schema…");
 await until(`!document.getElementById('schema-dialog').hidden`, "Schema 对话框");
 await until(`document.querySelectorAll('#schema-out-tree .schema-node').length > 0`, "导出节点树");
 const outTree = await evalJs(`({
@@ -128,7 +133,7 @@ check("Schema 文件生成", fs.existsSync(schemaFile), schemaFile);
 // 2. Schema 导入（读取预览 → 冲突标记 → 导入）
 await evalJs(`document.getElementById('schema-close').click()`);
 await sleep(150);
-await openProjectMenu("合并 Schema");
+await openProjectMenu("导入", "合并 Schema…");
 await until(`!document.getElementById('schema-dialog').hidden`, "Schema 导入对话框");
 await evalJs(`(() => {
   const input = document.getElementById('schema-in');

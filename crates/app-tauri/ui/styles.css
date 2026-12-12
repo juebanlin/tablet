@@ -2186,3 +2186,11 @@ input[type="checkbox"].ps-mod { background: none !important; }
   .dep-sidebar { display: none; }
   .dep-inspector { grid-column: 1; max-height: 280px; }
 }
+
+/* Struct 字段编辑器 */
+.se-box { width: 760px; max-width: 94vw; }
+.se-table { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; margin-top: 10px; }
+.se-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 1.4fr) minmax(160px, 1.4fr) 32px; gap: 6px; align-items: center; }
+.se-row .input { width: 100%; }
+.se-actions { display: flex; justify-content: flex-start; margin-top: 8px; }
+.se-del { padding: 4px 8px; }

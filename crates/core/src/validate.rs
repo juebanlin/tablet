@@ -296,6 +296,373 @@ impl RefIndex {
     }
 }
 
+/// Struct 形状索引：用于嵌套校验（不参与 table/enum 的 id 引用）。
+#[derive(Debug, Clone)]
+pub struct StructInfo {
+    pub encoding: crate::model::StructEncoding,
+    pub field_names: Vec<String>,
+    pub field_types: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct StructIndex {
+    map: std::collections::HashMap<String, StructInfo>,
+}
+
+impl StructIndex {
+    pub fn build(groups: &[Group]) -> Self {
+        let mut map = std::collections::HashMap::new();
+        for g in groups {
+            for st in &g.structs {
+                if st.deleted { continue; }
+                map.insert(
+                    st.name.clone(),
+                    StructInfo {
+                        encoding: st.encoding,
+                        field_names: st.fields.iter().map(|f| f.name.clone()).collect(),
+                        field_types: st.fields.iter().map(|f| f.tbl_type.clone()).collect(),
+                    },
+                );
+            }
+        }
+        Self { map }
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<&StructInfo> {
+        self.map.get(name)
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.map.keys().cloned().collect();
+        v.sort();
+        v
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.map.contains_key(name)
+    }
+
+    /// 把表列里的 Struct 值转成 JSON Value，供 TS/Lua/GD 导出期生成对象/表。
+    pub fn cell_to_json(
+        &self,
+        tbl_type: &TblType,
+        raw: &str,
+        sep: &SeparatorsSection,
+    ) -> Option<serde_json::Value> {
+        if tbl_type.paradigm == Paradigm::Ref {
+            let name = tbl_type.ref_name.as_deref()?;
+            let info = self.lookup(name)?;
+            if info.encoding == crate::model::StructEncoding::Json {
+                return serde_json::from_str(raw.trim()).ok();
+            }
+            return self.flat_to_json(name, raw, &sep.struct_field);
+        }
+        if tbl_type.paradigm == Paradigm::List {
+            if let Some(TypeParam::Ref(name)) = tbl_type.params.first() {
+                let info = self.lookup(name)?;
+                if info.encoding == crate::model::StructEncoding::Json {
+                    return serde_json::from_str(raw.trim()).ok();
+                }
+                let mut arr = Vec::new();
+                if !raw.trim().is_empty() {
+                    for item in raw.split(&sep.list_struct.list) {
+                        arr.push(self.flat_to_json(name, item, &sep.list_struct.field)?);
+                    }
+                }
+                return Some(serde_json::Value::Array(arr));
+            }
+        }
+        None
+    }
+
+    fn flat_to_json(&self, name: &str, raw: &str, field_sep: &str) -> Option<serde_json::Value> {
+        let info = self.lookup(name)?;
+        let values: Vec<&str> = raw.split(field_sep).collect();
+        if values.len() != info.field_types.len() { return None; }
+        let mut obj = serde_json::Map::new();
+        for (i, (field, ty)) in info.field_names.iter().zip(info.field_types.iter()).enumerate() {
+            let t = TblType::parse(ty)?;
+            let v = values[i].trim();
+            let j = match &t.paradigm {
+                Paradigm::Base => match t.params.first()? {
+                    TypeParam::Base(BaseType::Int | BaseType::Long | BaseType::Date) =>
+                        serde_json::Value::from(v.parse::<i64>().ok()?),
+                    TypeParam::Base(BaseType::Float | BaseType::Double) =>
+                        serde_json::Value::from(v.parse::<f64>().ok()?),
+                    TypeParam::Base(BaseType::Bool) =>
+                        serde_json::Value::from(v == "true" || v == "1"),
+                    TypeParam::Base(BaseType::Str | BaseType::Txt) => serde_json::Value::from(v),
+                    TypeParam::Ref(_) => serde_json::Value::from(v.parse::<i64>().ok()?),
+                },
+                Paradigm::Ref => serde_json::Value::from(v.parse::<i64>().ok()?),
+                _ => return None,
+            };
+            obj.insert(field.clone(), j);
+        }
+        Some(serde_json::Value::Object(obj))
+    }
+
+    /// 校验一个 `@FlatStruct` 单元格值。
+    pub fn validate_flat_value(
+        &self,
+        name: &str,
+        raw: &str,
+        sep: &SeparatorsSection,
+        refs: Option<&RefIndex>,
+    ) -> Option<String> {
+        let info = self.lookup(name)?;
+        if info.encoding != crate::model::StructEncoding::Flat {
+            return Some(format!("Struct {} 不是 flat 编码，不能用 @{} 读取", name, name));
+        }
+        let raw = raw.trim();
+        let values: Vec<&str> = raw.split(&sep.struct_field).collect();
+        self.validate_flat_fields(name, &values, &sep.struct_field, sep, refs)
+    }
+
+    fn validate_flat_fields(
+        &self,
+        name: &str,
+        values: &[&str],
+        field_sep: &str,
+        sep: &SeparatorsSection,
+        refs: Option<&RefIndex>,
+    ) -> Option<String> {
+        let info = self.lookup(name)?;
+        if values.len() != info.field_types.len() {
+            return Some(format!(
+                "Struct {} 需要 {} 个字段（{}），实际 {} 个",
+                name,
+                info.field_types.len(),
+                info.field_names.join(field_sep),
+                values.len()
+            ));
+        }
+        for (i, (field, ty)) in info.field_names.iter().zip(info.field_types.iter()).enumerate() {
+            let Some(t) = TblType::parse(ty) else {
+                return Some(format!("Struct {} 字段 {} 的类型 {} 不合法", name, field, ty));
+            };
+            let v = values[i].trim();
+            if let Some(msg) = t.validate_value(v, sep) {
+                return Some(format!("Struct {} 字段 {}: {}", name, field, msg));
+            }
+            for target in t.ref_targets() {
+                if self.contains(target) {
+                    return Some(format!(
+                        "Struct {} 字段 {} 不能嵌套 Struct {}",
+                        name, field, target
+                    ));
+                }
+                if let Some(refs) = refs {
+                    if let Some((_, msg)) = validate_ref_name(target, refs) {
+                        return Some(msg);
+                    }
+                    if !refs.id_exists(target, v) {
+                        return Some(format!(
+                            "Struct {} 字段 {} 的引用值 {} 不存在于 {}",
+                            name, field, v, target
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn validate_flat_list_value(
+        &self,
+        name: &str,
+        raw: &str,
+        sep: &SeparatorsSection,
+        refs: Option<&RefIndex>,
+    ) -> Option<String> {
+        let info = self.lookup(name)?;
+        if info.encoding != crate::model::StructEncoding::Flat {
+            return Some(format!("Struct {} 不是 flat 编码，不能用 List<@{}> 读取", name, name));
+        }
+        let raw = raw.trim();
+        if raw.is_empty() { return None; }
+        for (i, item) in raw.split(&sep.list_struct.list).enumerate() {
+            let values: Vec<&str> = item.split(&sep.list_struct.field).collect();
+            if let Some(msg) = self.validate_flat_fields(name, &values, &sep.list_struct.field, sep, refs) {
+                return Some(format!("Struct {} 第 {} 项: {}", name, i + 1, msg));
+            }
+        }
+        None
+    }
+
+    pub fn validate_json_list_value(
+        &self,
+        name: &str,
+        raw: &str,
+        refs: Option<&RefIndex>,
+    ) -> Option<String> {
+        let info = self.lookup(name)?;
+        if info.encoding != crate::model::StructEncoding::Json {
+            return Some(format!("Struct {} 不是 json 编码，不能用 List<@{}> 读取", name, name));
+        }
+        let value: serde_json::Value = match serde_json::from_str(raw.trim()) {
+            Ok(v) => v,
+            Err(e) => return Some(format!("Struct {} JSON 解析失败: {}", name, e)),
+        };
+        let Some(arr) = value.as_array() else {
+            return Some(format!("List<@{}> 必须是 JSON 数组", name));
+        };
+        for (i, item) in arr.iter().enumerate() {
+            if let Some(msg) = self.validate_json_object(name, item, refs, &format!("{}[{}]", name, i)) {
+                return Some(msg);
+            }
+        }
+        None
+    }
+
+    /// 校验一个 `@JsonStruct` 单元格值（标准 JSON 对象）。
+    pub fn validate_json_value(
+        &self,
+        name: &str,
+        raw: &str,
+        refs: Option<&RefIndex>,
+    ) -> Option<String> {
+        let info = self.lookup(name)?;
+        if info.encoding != crate::model::StructEncoding::Json {
+            return Some(format!("Struct {} 不是 json 编码，不能用 @JsonStruct 读取", name));
+        }
+        let value: serde_json::Value = match serde_json::from_str(raw.trim()) {
+            Ok(v) => v,
+            Err(e) => return Some(format!("Struct {} JSON 解析失败: {}", name, e)),
+        };
+        self.validate_json_object(name, &value, refs, name)
+    }
+
+    fn validate_json_object(
+        &self,
+        struct_name: &str,
+        value: &serde_json::Value,
+        refs: Option<&RefIndex>,
+        path: &str,
+    ) -> Option<String> {
+        let info = self.lookup(struct_name)?;
+        let Some(obj) = value.as_object() else {
+            return Some(format!("{} 必须是 JSON 对象", path));
+        };
+        for key in obj.keys() {
+            if !info.field_names.iter().any(|n| n == key) {
+                return Some(format!("{} 出现未知字段 {}", path, key));
+            }
+        }
+        for (field, ty) in info.field_names.iter().zip(info.field_types.iter()) {
+            let Some(v) = obj.get(field) else {
+                return Some(format!("{} 缺少字段 {}", path, field));
+            };
+            if let Some(msg) = self.validate_json_type(v, ty, refs, &format!("{}.{}", path, field)) {
+                return Some(msg);
+            }
+        }
+        None
+    }
+
+    fn validate_json_type(
+        &self,
+        value: &serde_json::Value,
+        ty: &str,
+        refs: Option<&RefIndex>,
+        path: &str,
+    ) -> Option<String> {
+        let Some(t) = TblType::parse(ty) else {
+            return Some(format!("{} 的类型 {} 不合法", path, ty));
+        };
+        match &t.paradigm {
+            Paradigm::Base => {
+                let raw = json_scalar(value)?;
+                if let Some(msg) = t.validate_value(&raw, &SeparatorsSection::default()) {
+                    return Some(format!("{}: {}", path, msg));
+                }
+            }
+            Paradigm::Ref => {
+                let name = t.ref_name.as_deref().unwrap_or("");
+                if self.contains(name) {
+                    return self.validate_json_object(name, value, refs, path);
+                }
+                let raw = json_scalar(value)?;
+                if let Some(refs) = refs {
+                    if let Some((_, msg)) = validate_ref_name(name, refs) {
+                        return Some(msg);
+                    }
+                    if !refs.id_exists(name, &raw) {
+                        return Some(format!("{} 的引用值 {} 不存在于 {}", path, raw, name));
+                    }
+                }
+            }
+            Paradigm::List | Paradigm::Set => {
+                let Some(arr) = value.as_array() else {
+                    return Some(format!("{} 必须是 JSON 数组", path));
+                };
+                let inner = t.params.first()?.type_string();
+                for (i, v) in arr.iter().enumerate() {
+                    if let Some(msg) = self.validate_json_type(v, &inner, refs, &format!("{}[{}]", path, i)) {
+                        return Some(msg);
+                    }
+                }
+            }
+            Paradigm::Map => {
+                let Some(obj) = value.as_object() else {
+                    return Some(format!("{} 必须是 JSON 对象", path));
+                };
+                let val_ty = t.params.get(1)?.type_string();
+                for (k, v) in obj {
+                    let _ = k;
+                    if let Some(msg) = self.validate_json_type(v, &val_ty, refs, &format!("{}.{}", path, k)) {
+                        return Some(msg);
+                    }
+                }
+            }
+            _ => return Some(format!("{}: JSON Struct 字段暂不支持类型 {}", path, ty)),
+        }
+        None
+    }
+
+    /// 从 `start` 出发是否回到 `start`（含直接/间接自引用）。
+    fn has_cycle_from(&self, start: &str) -> bool {
+        fn visit(
+            index: &StructIndex,
+            current: &str,
+            start: &str,
+            seen: &mut std::collections::HashSet<String>,
+        ) -> bool {
+            let Some(info) = index.lookup(current) else { return false };
+            for ty in &info.field_types {
+                let Some(t) = TblType::parse(ty) else { continue };
+                for target in t.ref_targets() {
+                    if !index.contains(target) { continue; }
+                    if target == start { return true; }
+                    if seen.insert(target.to_string()) && visit(index, target, start, seen) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        let mut seen = std::collections::HashSet::new();
+        visit(self, start, start, &mut seen)
+    }
+
+    /// 嵌套深度（自身算 1）；遇到环时返回 None。
+    fn depth_of(&self, start: &str, stack: &mut std::collections::HashSet<String>) -> Option<usize> {
+        if !stack.insert(start.to_string()) { return None; }
+        let info = self.lookup(start)?;
+        let mut max_child = 0usize;
+        for ty in &info.field_types {
+            let Some(t) = TblType::parse(ty) else { continue };
+            for target in t.ref_targets() {
+                if !self.contains(target) { continue; }
+                let d = self.depth_of(target, stack)?;
+                max_child = max_child.max(d);
+            }
+        }
+        stack.remove(start);
+        Some(max_child + 1)
+    }
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // 节点级规则索引（@01.10.7）
 // ────────────────────────────────────────────────────────────────────────────
@@ -597,6 +964,12 @@ pub fn validate_project_node_names(groups: &[Group]) -> Vec<(String, String, Val
                     .push((group.name.clone(), enum_def.name.clone()));
             }
         }
+        for st in &group.structs {
+            if !st.deleted {
+                by_name.entry(st.name.to_lowercase()).or_default()
+                    .push((group.name.clone(), st.name.clone()));
+            }
+        }
     }
 
     let mut out = Vec::new();
@@ -628,6 +1001,16 @@ pub fn validate_project_node_names(groups: &[Group]) -> Vec<(String, String, Val
 
 /// 校验字段类型的引用目标（schema 层，不看具体值）。
 /// 支持顶层 `@Xxx` 与复合类型内的嵌套 ref（`List<@Hero>` / `Map<int,@Hero>` ...）。
+fn validate_ref_name(name: &str, refs: &RefIndex) -> Option<(ValidationCode, String)> {
+    match refs.lookup(name) {
+        None => Some((ValidationCode::TypeRefMissing,
+            format!("引用的配置项 {} 不存在", name))),
+        Some(RefKind::Constant) => Some((ValidationCode::TypeRefIsConstant,
+            "不能引用 constant（无 id 概念）".to_string())),
+        _ => None,
+    }
+}
+
 pub fn validate_ref_type(type_str: &str, refs: &RefIndex) -> Option<(ValidationCode, String)> {
     let t = TblType::parse(type_str)?;
     for name in t.ref_targets() {
@@ -686,6 +1069,17 @@ pub fn validate_table_cell_with_refs(
     sep: &SeparatorsSection,
     refs: Option<&RefIndex>,
 ) -> Option<ValidationError> {
+    validate_table_cell_with_refs_and_structs(table, row, col, sep, refs, None)
+}
+
+pub fn validate_table_cell_with_refs_and_structs(
+    table: &Table,
+    row: usize,
+    col: usize,
+    sep: &SeparatorsSection,
+    refs: Option<&RefIndex>,
+    structs: Option<&StructIndex>,
+) -> Option<ValidationError> {
     let fields = &table.schema.fields;
     if col >= fields.len() { return None; }
     // 辅助列不参与校验（原始表头 / 类型 / export 都可能不合法）。
@@ -696,6 +1090,39 @@ pub fn validate_table_cell_with_refs(
 
     let type_str = &fields[col].tbl_type;
     if let Some(tbl_type) = TblType::parse(type_str) {
+        // 普通 @Struct 列：值不是 int，而是 Struct 字段串。
+        if tbl_type.paradigm == Paradigm::Ref {
+            if let (Some(name), Some(structs)) = (tbl_type.ref_name.as_deref(), structs) {
+                if let Some(info) = structs.lookup(name) {
+                    let result = if info.encoding == crate::model::StructEncoding::Flat {
+                        structs.validate_flat_value(name, value, sep, refs)
+                    } else {
+                        structs.validate_json_value(name, value, refs)
+                    };
+                    if let Some(msg) = result {
+                        return Some(ValidationError::cell(ValidationCode::BaseTypeMismatch, msg)
+                            .with_pos(row, col).with_field(field_name).with_value(value));
+                    }
+                    return None;
+                }
+            }
+        }
+        if tbl_type.paradigm == Paradigm::List {
+            if let (Some(TypeParam::Ref(name)), Some(structs)) = (tbl_type.params.first(), structs) {
+                if let Some(info) = structs.lookup(name) {
+                    let result = if info.encoding == crate::model::StructEncoding::Flat {
+                        structs.validate_flat_list_value(name, value, sep, refs)
+                    } else {
+                        structs.validate_json_list_value(name, value, refs)
+                    };
+                    if let Some(msg) = result {
+                        return Some(ValidationError::cell(ValidationCode::BaseTypeMismatch, msg)
+                            .with_pos(row, col).with_field(field_name).with_value(value));
+                    }
+                    return None;
+                }
+            }
+        }
         if let Some(msg) = tbl_type.validate_value(value, sep) {
             let code = if field_name == "id" { ValidationCode::IdNotInteger }
                 else { ValidationCode::BaseTypeMismatch };
@@ -722,13 +1149,23 @@ pub fn validate_table_row_with_refs(
     sep: &SeparatorsSection,
     refs: Option<&RefIndex>,
 ) -> Vec<ValidationError> {
+    validate_table_row_with_refs_and_structs(table, row, sep, refs, None)
+}
+
+pub fn validate_table_row_with_refs_and_structs(
+    table: &Table,
+    row: usize,
+    sep: &SeparatorsSection,
+    refs: Option<&RefIndex>,
+    structs: Option<&StructIndex>,
+) -> Vec<ValidationError> {
     let mut errors = Vec::new();
     let fields = &table.schema.fields;
     if table.records.get(row).is_none() { return errors; }
 
     for col in 0..fields.len() {
         if fields[col].is_aux() { continue; }
-        if let Some(err) = validate_table_cell_with_refs(table, row, col, sep, refs) {
+        if let Some(err) = validate_table_cell_with_refs_and_structs(table, row, col, sep, refs, structs) {
             errors.push(err);
         }
     }
@@ -930,14 +1367,147 @@ pub fn validate_const_name(name: &str) -> Option<(ValidationCode, String)> {
 
 // --- 表头/Schema 验证 ---
 
+fn json_scalar(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Struct 字段暂不支持字符串；后续需要时再补转义 / 分隔符规则。
+fn struct_type_has_string(ty: &TblType) -> bool {
+    ty.params.iter().any(|p| matches!(p, TypeParam::Base(BaseType::Str | BaseType::Txt)))
+}
+
+/// Struct 定义校验（@21 Phase 1）。
+///
+/// 普通（flat）Struct 的字段只能是标量 / 枚举 / 表引用；`str` 只能是最后一个，
+/// `txt` 不允许。JSON Struct 暂只做基础类型解析，嵌套规则在 Phase 3 接入。
+pub fn validate_struct_schema(def: &StructDef) -> Vec<ValidationError> {
+    validate_struct_schema_with_refs(def, None, None)
+}
+
+pub fn validate_struct_schema_with_refs(
+    def: &StructDef,
+    refs: Option<&RefIndex>,
+    structs: Option<&StructIndex>,
+) -> Vec<ValidationError> {
+    let mut errors = Vec::new();
+    if def.fields.is_empty() {
+        errors.push(ValidationError::schema(
+            ValidationCode::SchemaEmptyFields,
+            "Struct 没有定义任何字段".to_string(),
+            0, None,
+        ));
+        return errors;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (col, f) in def.fields.iter().enumerate() {
+        if let Some((code, msg)) = validate_field_name(&f.name) {
+            errors.push(ValidationError::schema(code, msg, col, None).with_field(&f.name));
+        }
+        if !f.name.is_empty() && !seen.insert(f.name.to_ascii_lowercase()) {
+            errors.push(ValidationError::schema(
+                ValidationCode::FieldNameDuplicate,
+                format!("Struct 字段名 \"{}\" 重复", f.name),
+                col, None,
+            ).with_field(&f.name));
+        }
+        let Some(ty) = TblType::parse(&f.tbl_type) else {
+            errors.push(ValidationError::schema(
+                ValidationCode::TypeInvalid,
+                format!("类型 \"{}\" 不合法", f.tbl_type),
+                col, None,
+            ).with_field(&f.name));
+            continue;
+        };
+        // Struct 字段：方向规则 + 表/枚举引用；Struct 目标不进入 RefIndex。
+        let struct_targets: Vec<(String, crate::model::StructEncoding)> = structs
+            .map(|idx| {
+                ty.ref_targets()
+                    .into_iter()
+                    .filter_map(|n| idx.lookup(n).map(|info| (n.to_string(), info.encoding)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if def.encoding == crate::model::StructEncoding::Flat && !struct_targets.is_empty() {
+            errors.push(ValidationError::schema(
+                ValidationCode::TypeInvalid,
+                format!("普通 Struct 字段 \"{}\" 不能嵌套 Struct", f.name),
+                col, None,
+            ).with_field(&f.name));
+        }
+        if let Some(refs) = refs {
+            let struct_names: std::collections::HashSet<&str> =
+                struct_targets.iter().map(|(n, _)| n.as_str()).collect();
+            let non_struct: Vec<&str> = ty.ref_targets().into_iter()
+                .filter(|n| !struct_names.contains(n)).collect();
+            for name in non_struct {
+                if let Some((code, msg)) = validate_ref_name(name, refs) {
+                    errors.push(ValidationError::schema(code, msg, col, None).with_field(&f.name));
+                }
+            }
+        }
+        if def.encoding == crate::model::StructEncoding::Flat {
+            let is_scalar = ty.paradigm == Paradigm::Base;
+            let is_ref = ty.paradigm == Paradigm::Ref;
+            if !is_scalar && !is_ref {
+                errors.push(ValidationError::schema(
+                    ValidationCode::TypeInvalid,
+                    format!("普通 Struct 字段 \"{}\" 不允许使用复合类型 {}", f.name, f.tbl_type),
+                    col, None,
+                ).with_field(&f.name));
+            }
+            if def.encoding == crate::model::StructEncoding::Flat && struct_type_has_string(&ty) {
+                errors.push(ValidationError::schema(
+                    ValidationCode::TypeInvalid,
+                    format!("普通 Struct 暂不支持 str / txt 字段：\"{}\"", f.name),
+                    col, None,
+                ).with_field(&f.name));
+            }
+        }
+    }
+    if let Some(index) = structs {
+        if index.has_cycle_from(&def.name) {
+            errors.push(ValidationError::schema(
+                ValidationCode::TypeInvalid,
+                format!("Struct \"{}\" 存在递归引用", def.name),
+                0, None,
+            ).with_field(&def.name));
+        }
+        let mut stack = std::collections::HashSet::new();
+        if let Some(depth) = index.depth_of(&def.name, &mut stack) {
+            if depth > 3 {
+                errors.push(ValidationError::schema(
+                    ValidationCode::TypeInvalid,
+                    format!("Struct \"{}\" 嵌套深度 {} 超过上限 3", def.name, depth),
+                    0, None,
+                ).with_field(&def.name));
+            }
+        }
+    }
+    errors
+}
+
 pub fn validate_table_schema(table: &Table, sep: &SeparatorsSection) -> Vec<ValidationError> {
     validate_table_schema_with_refs(table, sep, None)
 }
 
 pub fn validate_table_schema_with_refs(
     table: &Table,
+    sep: &SeparatorsSection,
+    refs: Option<&RefIndex>,
+) -> Vec<ValidationError> {
+    validate_table_schema_with_refs_and_structs(table, sep, refs, None)
+}
+
+pub fn validate_table_schema_with_refs_and_structs(
+    table: &Table,
     _sep: &SeparatorsSection,
     refs: Option<&RefIndex>,
+    structs: Option<&StructIndex>,
 ) -> Vec<ValidationError> {
     let mut errors = Vec::new();
     let fields = &table.schema.fields;
@@ -1010,12 +1580,32 @@ pub fn validate_table_schema_with_refs(
                     Some(TableHeaderRow::Type),
                 ).with_field(&field.name)
             );
-        } else if let Some(refs) = refs {
-            if let Some((code, msg)) = validate_ref_type(&field.tbl_type, refs) {
-                errors.push(
-                    ValidationError::schema(code, msg, col, Some(TableHeaderRow::Type))
-                        .with_field(&field.name)
-                );
+        } else {
+            let t = TblType::parse(&field.tbl_type).expect("already parsed");
+            let struct_refs: Vec<&str> = structs
+                .map(|idx| t.ref_targets().into_iter().filter(|n| idx.contains(n)).collect())
+                .unwrap_or_default();
+            if !struct_refs.is_empty() {
+                let direct = t.paradigm == Paradigm::Ref && struct_refs.len() == 1;
+                let list = t.paradigm == Paradigm::List
+                    && struct_refs.len() == 1
+                    && matches!(t.params.first(), Some(TypeParam::Ref(_)));
+                if !direct && !list {
+                    errors.push(ValidationError::schema(
+                        ValidationCode::TypeInvalid,
+                        format!("Struct 列暂只支持 @Struct 或 List<@Struct>：\"{}\"", field.tbl_type),
+                        col, Some(TableHeaderRow::Type),
+                    ).with_field(&field.name));
+                } else if let Some(idx) = structs {
+                    let _ = idx;
+                }
+            } else if let Some(refs) = refs {
+                if let Some((code, msg)) = validate_ref_type(&field.tbl_type, refs) {
+                    errors.push(
+                        ValidationError::schema(code, msg, col, Some(TableHeaderRow::Type))
+                            .with_field(&field.name)
+                    );
+                }
             }
         }
     }
@@ -1156,9 +1746,19 @@ pub fn validate_table(
     refs: Option<&RefIndex>,
     rules: Option<&RuleIndex>,
 ) -> Vec<ValidationError> {
-    let mut errors = validate_table_schema_with_refs(table, sep, refs);
+    validate_table_with_structs(table, sep, refs, rules, None)
+}
+
+pub fn validate_table_with_structs(
+    table: &Table,
+    sep: &SeparatorsSection,
+    refs: Option<&RefIndex>,
+    rules: Option<&RuleIndex>,
+    structs: Option<&StructIndex>,
+) -> Vec<ValidationError> {
+    let mut errors = validate_table_schema_with_refs_and_structs(table, sep, refs, structs);
     for row in 0..table.records.len() {
-        errors.extend(validate_table_row_with_refs(table, row, sep, refs));
+        errors.extend(validate_table_row_with_refs_and_structs(table, row, sep, refs, structs));
     }
     {
         // 内置规则不需要项目上下文；单文件校验（rules=None）也要跑。
@@ -1340,6 +1940,7 @@ mod tests {
         ]);
         let groups = vec![Group {
             name: "g".into(), original_name: "g".into(), dir: PathBuf::from("g"),
+            structs: Vec::new(),
             tables: vec![hero, skill], constants: vec![], enums: vec![], is_new: false,
             storage: crate::model::GroupStorage::Tbl, book_stamp: None,
         }];
@@ -1374,6 +1975,7 @@ mod tests {
             tables,
             constants: Vec::new(),
             enums,
+            structs: Vec::new(),
             is_new: false,
             storage: crate::model::GroupStorage::Tbl,
             book_stamp: None,
@@ -1402,4 +2004,58 @@ mod tests {
     fn code_hits(errs: &[ValidationError], code: ValidationCode) -> usize {
         errs.iter().filter(|e| e.code == code).count()
     }
+    fn struct_def(name: &str, encoding: crate::model::StructEncoding, fields: &[(&str, &str)]) -> StructDef {
+        let fields: Vec<crate::model::StructField> = fields.iter().map(|(n, t)| crate::model::StructField {
+            name: n.to_string(), tbl_type: t.to_string(), desc: String::new(),
+        }).collect();
+        StructDef {
+            name: name.to_string(), original_name: name.to_string(), path: PathBuf::from(name),
+            encoding, original_encoding: encoding,
+            original_fields: fields.clone(), fields,
+            dirty: false, deleted: false, saved: true,
+        }
+    }
+
+    fn struct_index(defs: &[StructDef]) -> StructIndex {
+        let mut map = std::collections::HashMap::new();
+        for d in defs {
+            map.insert(d.name.clone(), StructInfo {
+                encoding: d.encoding,
+                field_names: d.fields.iter().map(|f| f.name.clone()).collect(),
+                field_types: d.fields.iter().map(|f| f.tbl_type.clone()).collect(),
+            });
+        }
+        StructIndex { map }
+    }
+
+    #[test]
+    fn flat_struct_cannot_nest_struct_json_can() {
+        let flat = struct_def("Entry", crate::model::StructEncoding::Flat, &[("count", "int")]);
+        let json = struct_def("Box", crate::model::StructEncoding::Json, &[("entry", "@Entry")]);
+        let index = struct_index(&[flat.clone(), json.clone()]);
+        assert!(validate_struct_schema_with_refs(&json, None, Some(&index)).is_empty());
+        let bad = struct_def("Bad", crate::model::StructEncoding::Flat, &[("entry", "@Entry")]);
+        let errs = validate_struct_schema_with_refs(&bad, None, Some(&index));
+        assert!(errs.iter().any(|e| e.message.contains("不能嵌套 Struct")), "{errs:?}");
+    }
+
+    #[test]
+    fn struct_recursion_is_reported() {
+        let a = struct_def("A", crate::model::StructEncoding::Json, &[("b", "@B")]);
+        let b = struct_def("B", crate::model::StructEncoding::Json, &[("a", "@A")]);
+        let index = struct_index(&[a.clone(), b.clone()]);
+        let errs = validate_struct_schema_with_refs(&a, None, Some(&index));
+        assert!(errs.iter().any(|e| e.message.contains("递归引用")), "{errs:?}");
+    }
+
+    #[test]
+    fn flat_struct_rejects_str_but_json_struct_allows_it() {
+        let flat = struct_def("Flat", crate::model::StructEncoding::Flat, &[("name", "str")]);
+        let errs = validate_struct_schema_with_refs(&flat, None, None);
+        assert!(errs.iter().any(|e| e.message.contains("暂不支持 str")), "{errs:?}");
+        let json = struct_def("Json", crate::model::StructEncoding::Json, &[("name", "str")]);
+        let errs = validate_struct_schema_with_refs(&json, None, None);
+        assert!(errs.is_empty(), "{errs:?}");
+    }
+
 }

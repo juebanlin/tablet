@@ -166,7 +166,7 @@ const presets = await evalJs(
 );
 check(
   "导出预设 数据/后端/前端/全部",
-  presets.data === 2 && presets.server === 7 && presets.client === 5 && presets.all === 12,
+  presets.data === 3 && presets.server === 7 && presets.client === 5 && presets.all === 13,
   presets,
 );
 

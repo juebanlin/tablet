@@ -123,6 +123,7 @@ fn all_project_node_names(project: &Project) -> Vec<String> {
         out.extend(g.tables.iter().filter(|t| !t.deleted).map(|t| t.name.clone()));
         out.extend(g.constants.iter().filter(|c| !c.deleted).map(|c| c.name.clone()));
         out.extend(g.enums.iter().filter(|e| !e.deleted).map(|e| e.name.clone()));
+        out.extend(g.structs.iter().filter(|s| !s.deleted).map(|s| s.name.clone()));
     }
     out
 }
@@ -183,6 +184,16 @@ fn rewrite_group_refs(group: &mut Group, mapping: &HashMap<String, String>) {
     for e in &mut group.enums {
         rewrite_rule_refs(&mut e.rules, mapping);
     }
+    for st in &mut group.structs {
+        for f in &mut st.fields {
+            for (old, new) in mapping {
+                if let Some(txt) = rename_ref_in_type(&f.tbl_type, old, new) {
+                    f.tbl_type = txt;
+                }
+            }
+        }
+        st.update_dirty();
+    }
 }
 
 fn rewrite_node_body_refs(body: &mut NodeBody, mapping: &HashMap<String, String>) {
@@ -211,6 +222,15 @@ fn rewrite_node_body_refs(body: &mut NodeBody, mapping: &HashMap<String, String>
             }
         }
         NodeBody::Enum(e) => rewrite_rule_refs(&mut e.rules, mapping),
+        NodeBody::Struct(st) => {
+            for f in &mut st.fields {
+                for (old, new) in mapping {
+                    if let Some(txt) = rename_ref_in_type(&f.tbl_type, old, new) {
+                        f.tbl_type = txt;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -233,6 +253,7 @@ fn capture_node_body(project: &Project, group: &str, name: &str, kind: NodeKind)
         NodeKind::Table => g.tables.iter().find(|t| t.name == name).cloned().map(NodeBody::Table),
         NodeKind::Constant => g.constants.iter().find(|c| c.name == name).cloned().map(NodeBody::Constant),
         NodeKind::Enum => g.enums.iter().find(|e| e.name == name).cloned().map(NodeBody::Enum),
+        NodeKind::Struct => g.structs.iter().find(|s| s.name == name).cloned().map(NodeBody::Struct),
     }
 }
 
@@ -288,6 +309,16 @@ fn restore_node_body(project: &mut Project, group: &str, kind: NodeKind, name: &
             }
             if let Some(e) = g.enums.iter_mut().find(|e| e.name == name) {
                 e.update_dirty();
+            }
+        }
+        (NodeKind::Struct, NodeBody::Struct(snapshot)) => {
+            if let Some(slot) = g.structs.iter_mut().find(|s| s.name == name) {
+                *slot = snapshot.clone();
+            } else {
+                g.structs.push(snapshot.clone());
+            }
+            if let Some(st) = g.structs.iter_mut().find(|s| s.name == name) {
+                st.update_dirty();
             }
         }
         _ => return,
@@ -367,6 +398,15 @@ fn rewrite_refs_after_rename(project: &mut Project, old: &str, new: &str) -> usi
                 e.update_dirty();
             }
         }
+        for st in &mut g.structs {
+            for f in &mut st.fields {
+                if let Some(s) = rename_ref_in_type(&f.tbl_type, old, new) {
+                    f.tbl_type = s;
+                    n += 1;
+                }
+            }
+            st.update_dirty();
+        }
     }
     n
 }
@@ -431,6 +471,7 @@ fn apply_pending_renames(project: &mut Project) -> Vec<String> {
             for t in &mut group.tables { t.path = final_book.clone(); }
             for c in &mut group.constants { c.path = final_book.clone(); }
             for e in &mut group.enums { e.path = final_book.clone(); }
+            for st in &mut group.structs { st.path = final_book.clone(); }
             group.original_name = group.name.clone();
             continue;
         }
@@ -470,6 +511,7 @@ fn apply_pending_renames(project: &mut Project) -> Vec<String> {
         for t in &mut group.tables { t.path = dir.join(format!("{}.tbl", t.name)); }
         for c in &mut group.constants { c.path = dir.join(format!("{}.tbl", c.name)); }
         for e in &mut group.enums { e.path = dir.join(format!("{}.tbl", e.name)); }
+        for st in &mut group.structs { st.path = dir.join(format!("{}.tbl", st.name)); }
 
         // ── 叶子文件 ──
         for t in &mut group.tables {
@@ -484,6 +526,11 @@ fn apply_pending_renames(project: &mut Project) -> Vec<String> {
         }
         for e in &mut group.enums {
             if let Some(w) = rename_tbl_file(&dir, &mut e.name, &mut e.original_name, &mut e.path) {
+                warnings.push(w);
+            }
+        }
+        for st in &mut group.structs {
+            if let Some(w) = rename_tbl_file(&dir, &mut st.name, &mut st.original_name, &mut st.path) {
                 warnings.push(w);
             }
         }
@@ -606,6 +653,7 @@ fn save_project_files(project: &mut Project) -> (usize, usize, Vec<String>, bool
                 for table in &mut group.tables { table.path = book.clone(); }
                 for constant in &mut group.constants { constant.path = book.clone(); }
                 for enum_def in &mut group.enums { enum_def.path = book.clone(); }
+                for st in &mut group.structs { st.path = book.clone(); }
                 continue;
             }
             group.dir = new_data_dir.join(&group.name);
@@ -617,6 +665,9 @@ fn save_project_files(project: &mut Project) -> (usize, usize, Vec<String>, bool
             }
             for enum_def in &mut group.enums {
                 enum_def.path = group.dir.join(format!("{}.tbl", enum_def.name));
+            }
+            for st in &mut group.structs {
+                st.path = group.dir.join(format!("{}.tbl", st.name));
             }
         }
     }
@@ -711,7 +762,8 @@ fn save_project_files(project: &mut Project) -> (usize, usize, Vec<String>, bool
         // `deleted` 再保存的，用后者会把"刚删光"误判成"本来就是空"。
         let had_any_nodes = !group.tables.is_empty()
             || !group.constants.is_empty()
-            || !group.enums.is_empty();
+            || !group.enums.is_empty()
+            || !group.structs.is_empty();
         if group.is_new {
             let _ = std::fs::create_dir_all(&group.dir);
         }
@@ -812,10 +864,38 @@ fn save_project_files(project: &mut Project) -> (usize, usize, Vec<String>, bool
                 }
             }
         }
+        for st in &mut group.structs {
+            if st.deleted {
+                if st.saved {
+                    let _ = std::fs::remove_file(&st.path);
+                }
+                deleted += 1;
+            } else if st.dirty {
+                let content = crate::tbl::serialize_struct(st);
+                match std::fs::write(&st.path, &content) {
+                    Ok(()) => {
+                        st.original_fields = st.fields.clone();
+                        st.original_encoding = st.encoding;
+                        st.original_name = st.name.clone();
+                        st.dirty = false;
+                        st.saved = true;
+                        count += 1;
+                    }
+                    Err(e) => {
+                        failed = true;
+                        write_failures.push(format!(
+                            "[保存失败] 写 {} 失败: {}",
+                            st.path.display(), e
+                        ));
+                    }
+                }
+            }
+        }
         group.tables.retain(|t| !t.deleted);
         group.constants.retain(|c| !c.deleted);
         group.enums.retain(|e| !e.deleted);
-        let now_empty = group.tables.is_empty() && group.constants.is_empty() && group.enums.is_empty();
+        group.structs.retain(|s| !s.deleted);
+        let now_empty = group.tables.is_empty() && group.constants.is_empty() && group.enums.is_empty() && group.structs.is_empty();
         if had_any_nodes && now_empty {
             // 是"删空"不是"本来就空"：盘上目录和内存里的组一起去掉
             if group.dir.is_dir() {
@@ -866,6 +946,7 @@ fn xlsx_group_needs_write(group: &crate::model::Group) -> bool {
         || group.tables.iter().any(|t| !t.deleted && t.dirty || t.deleted)
         || group.constants.iter().any(|c| !c.deleted && c.dirty || c.deleted)
         || group.enums.iter().any(|e| !e.deleted && e.dirty || e.deleted)
+        || group.structs.iter().any(|s| !s.deleted && s.dirty || s.deleted)
 }
 
 /// 动盘之前的确定性检查：被 Excel 占用 / 外部改过 / sheet 名超长。
@@ -898,6 +979,7 @@ fn xlsx_preflight(group: &crate::model::Group) -> Option<String> {
     for name in group.tables.iter().filter(|t| !t.deleted).map(|t| &t.name)
         .chain(group.constants.iter().filter(|c| !c.deleted).map(|c| &c.name))
         .chain(group.enums.iter().filter(|e| !e.deleted).map(|e| &e.name))
+        .chain(group.structs.iter().filter(|s| !s.deleted).map(|s| &s.name))
     {
         if name.chars().count() > 31 {
             return Some(format!(
@@ -946,10 +1028,12 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
 
     let had_any_nodes = !group.tables.is_empty()
         || !group.constants.is_empty()
-        || !group.enums.is_empty();
+        || !group.enums.is_empty()
+        || !group.structs.is_empty();
     let remaining = group.tables.iter().filter(|t| !t.deleted).count()
         + group.constants.iter().filter(|c| !c.deleted).count()
-        + group.enums.iter().filter(|e| !e.deleted).count();
+        + group.enums.iter().filter(|e| !e.deleted).count()
+        + group.structs.iter().filter(|s| !s.deleted).count();
 
     if !xlsx_group_needs_write(group) {
         return out; // 干净 = 一个字节都不碰
@@ -995,6 +1079,7 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
     let node_names: Vec<String> = group.tables.iter().filter(|t| !t.deleted).map(|t| t.name.clone())
         .chain(group.constants.iter().filter(|c| !c.deleted).map(|c| c.name.clone()))
         .chain(group.enums.iter().filter(|e| !e.deleted).map(|e| e.name.clone()))
+        .chain(group.structs.iter().filter(|s| !s.deleted).map(|s| s.name.clone()))
         .collect();
 
     let mut placeholder: Option<String> = None;
@@ -1022,6 +1107,7 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
     for (old, deleted) in group.tables.iter().map(|t| (t.original_name.clone(), t.deleted))
         .chain(group.constants.iter().map(|c| (c.original_name.clone(), c.deleted)))
         .chain(group.enums.iter().map(|e| (e.original_name.clone(), e.deleted)))
+        .chain(group.structs.iter().map(|s| (s.original_name.clone(), s.deleted)))
     {
         if deleted {
             if book.sheet_collection_no_check().iter().any(|s| s.name() == old) {
@@ -1041,6 +1127,8 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
             .map(|c| (c.original_name.clone(), c.name.clone(), c.saved)))
         .chain(group.enums.iter().filter(|e| !e.deleted)
             .map(|e| (e.original_name.clone(), e.name.clone(), e.saved)))
+        .chain(group.structs.iter().filter(|s| !s.deleted)
+            .map(|s| (s.original_name.clone(), s.name.clone(), s.saved)))
         .collect();
     for (_old, new, saved) in &plan {
         if *saved { continue; }
@@ -1122,6 +1210,25 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
         out.written += 1;
     }
 
+    for st in group.structs.iter_mut().filter(|s| !s.deleted && s.dirty) {
+        let name = st.name.clone();
+        let ws = match ensure_sheet(&mut book, &name) {
+            Ok(ws) => ws,
+            Err(e) => { out.failed = true; out.warnings.push(e); return out; }
+        };
+        if let Err(e) = write_struct_sheet(ws, st) {
+            out.failed = true;
+            out.warnings.push(format!("[{}] 写 Struct sheet {} 失败: {}", group.name, name, e));
+            return out;
+        }
+        st.original_fields = st.fields.clone();
+        st.original_encoding = st.encoding;
+        st.original_name = st.name.clone();
+        st.dirty = false;
+        st.saved = true;
+        out.written += 1;
+    }
+
     // 节点 sheet 都建好了，这时候才有资格删那个占位 Sheet1。
     if let Some(p) = placeholder {
         if book.sheet_collection_no_check().len() > 1 {
@@ -1148,6 +1255,7 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
     group.tables.retain(|t| !t.deleted);
     group.constants.retain(|c| !c.deleted);
     group.enums.retain(|e| !e.deleted);
+    group.structs.retain(|s| !s.deleted);
     group.original_name = group.name.clone();
     group.is_new = false;
     group.book_stamp = crate::project::file_stamp(&path);
@@ -1156,6 +1264,21 @@ fn save_xlsx_group(group: &mut crate::model::Group) -> XlsxSaveOutcome {
 }
 
 /// 找到 sheet；没有就新建。名字大小写按 Excel 口径（不敏感）判重。
+fn write_struct_sheet(ws: &mut umya_spreadsheet::Worksheet, st: &crate::model::StructDef) -> Result<(), String> {
+    ws.cell_mut((1, 1)).set_value("@struct");
+    ws.cell_mut((2, 1)).set_value(st.encoding.as_str());
+    ws.cell_mut((1, 2)).set_value("name");
+    ws.cell_mut((2, 2)).set_value("type");
+    ws.cell_mut((3, 2)).set_value("desc");
+    for (i, f) in st.fields.iter().enumerate() {
+        let row = i as u32 + 3;
+        ws.cell_mut((1, row)).set_value(f.name.clone());
+        ws.cell_mut((2, row)).set_value(f.tbl_type.clone());
+        ws.cell_mut((3, row)).set_value(f.desc.clone());
+    }
+    Ok(())
+}
+
 fn ensure_sheet<'a>(
     book: &'a mut umya_spreadsheet::Workbook,
     name: &str,
@@ -1607,6 +1730,7 @@ impl NodeClipboard {
                     NodeBody::Table(t) => ("Table", t.name.as_str()),
                     NodeBody::Constant(c) => ("Constant", c.name.as_str()),
                     NodeBody::Enum(e) => ("Enum", e.name.as_str()),
+                    NodeBody::Struct(s) => ("Struct", s.name.as_str()),
                 };
                 format!("{} {}（{}/{}）", kind, name, source_project, source_group)
             }
@@ -1633,6 +1757,7 @@ pub enum ProjectAction {
     NewTable    { project_id: String, group: String, name: String, fmt_ver: crate::tbl::TblVersion },
     NewConstant { project_id: String, group: String, name: String },
     NewEnum     { project_id: String, group: String, name: String },
+    NewStruct   { project_id: String, group: String, name: String, encoding: crate::model::StructEncoding },
     RenameGroup { project_id: String, old_name: String, new_name: String },
     RenameNode  { project_id: String, group: String, old_name: String, new_name: String },
     /// 删除 project：rm -rf `projects/<id>/`、从内存 `Vec<Project>` 移除。
@@ -2465,6 +2590,20 @@ impl ProjectEngine {
             .find(|e| e.name == name)
     }
 
+    pub fn find_struct(&self, group: &str, name: &str) -> Option<&StructDef> {
+        self.project().groups.iter()
+            .find(|g| g.name == group)?
+            .structs.iter()
+            .find(|s| s.name == name)
+    }
+
+    pub fn find_struct_mut(&mut self, group: &str, name: &str) -> Option<&mut StructDef> {
+        self.project_mut().groups.iter_mut()
+            .find(|g| g.name == group)?
+            .structs.iter_mut()
+            .find(|s| s.name == name)
+    }
+
     /// 取节点的模式与规则（规则面板 / 校验用）。节点不存在返回 None。
     pub fn node_rules(&self, group: &str, name: &str) -> Option<(NodeMode, Vec<Rule>)> {
         let g = self.project().groups.iter().find(|g| g.name == group)?;
@@ -2545,7 +2684,7 @@ impl ProjectEngine {
                         }
                     }
                 }
-                NodeKind::Constant => {}
+                NodeKind::Constant | NodeKind::Struct => {}
             }
         });
         if did {
@@ -2864,6 +3003,108 @@ impl ProjectEngine {
                         }
                     }
                     c.update_dirty();
+                }
+            }
+        });
+    }
+
+    pub fn commit_struct_cell(&mut self, group: &str, name: &str, row: usize, col: usize, val: String) {
+        self.with_node_tx(group, name, NodeKind::Struct, "输入单元格", |engine| {
+            if let Some(g) = engine.project_mut().groups.iter_mut().find(|g| g.name == group) {
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == name) {
+                    if !val.is_empty() {
+                        while st.fields.len() <= row {
+                            st.fields.push(crate::model::StructField {
+                                name: String::new(), desc: String::new(), tbl_type: "int".to_string(),
+                            });
+                        }
+                    }
+                    if let Some(f) = st.fields.get_mut(row) {
+                        match col {
+                            0 => f.name = val.trim().replace(' ', ""),
+                            1 => f.tbl_type = val,
+                            2 => f.desc = val,
+                            _ => {}
+                        }
+                    }
+                    st.update_dirty();
+                }
+            }
+        });
+    }
+
+    pub fn insert_struct_row(&mut self, group: &str, name: &str, at: usize) {
+        self.with_node_tx(group, name, NodeKind::Struct, "插入字段", |engine| {
+            if let Some(g) = engine.project_mut().groups.iter_mut().find(|g| g.name == group) {
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == name) {
+                    let at = at.min(st.fields.len());
+                    st.fields.insert(at, crate::model::StructField {
+                        name: String::new(), desc: String::new(), tbl_type: "int".to_string(),
+                    });
+                    st.update_dirty();
+                }
+            }
+        });
+    }
+
+    pub fn delete_struct_rows(&mut self, group: &str, name: &str, start: usize, end: usize) {
+        self.with_node_tx(group, name, NodeKind::Struct, "删除字段", |engine| {
+            if let Some(g) = engine.project_mut().groups.iter_mut().find(|g| g.name == group) {
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == name) {
+                    let end = end.min(st.fields.len());
+                    if start < end {
+                        st.fields.drain(start..end);
+                        st.update_dirty();
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn clear_struct_cells(&mut self, group: &str, name: &str, cells: &[(usize, usize)]) {
+        self.with_node_tx(group, name, NodeKind::Struct, "清空单元格", |engine| {
+            if let Some(g) = engine.project_mut().groups.iter_mut().find(|g| g.name == group) {
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == name) {
+                    for &(row, col) in cells {
+                        if let Some(f) = st.fields.get_mut(row) {
+                            match col {
+                                0 => f.name.clear(),
+                                1 => f.tbl_type = "int".to_string(),
+                                2 => f.desc.clear(),
+                                _ => {}
+                            }
+                        }
+                    }
+                    st.update_dirty();
+                }
+            }
+        });
+    }
+
+    pub fn paste_struct_data(&mut self, group: &str, name: &str, start_row: usize, start_col: usize, grid: &[Vec<String>]) {
+        if grid.is_empty() { return; }
+        self.with_node_tx(group, name, NodeKind::Struct, "粘贴数据", |engine| {
+            if let Some(g) = engine.project_mut().groups.iter_mut().find(|g| g.name == group) {
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == name) {
+                    for (i, row_cells) in grid.iter().enumerate() {
+                        let row = start_row + i;
+                        while st.fields.len() <= row {
+                            st.fields.push(crate::model::StructField {
+                                name: String::new(), desc: String::new(), tbl_type: "int".to_string(),
+                            });
+                        }
+                        for (j, cell) in row_cells.iter().enumerate() {
+                            let col = start_col + j;
+                            let f = &mut st.fields[row];
+                            match col {
+                                0 => f.name = cell.clone(),
+                                1 => f.tbl_type = cell.clone(),
+                                2 => f.desc = cell.clone(),
+                                _ => {}
+                            }
+                        }
+                    }
+                    st.update_dirty();
                 }
             }
         });
@@ -3248,12 +3489,13 @@ impl ProjectEngine {
         let sep = &self.project().schema.separators;
         let refs = RefIndex::build(&self.project().groups);
         let cidx = RuleIndex::build(&self.project().groups);
+        let structs = crate::validate::StructIndex::build(&self.project().groups);
         let allow_ref = self.global_config.ui.as_ref()
             .map_or(true, |u| u.constant_ref_allowed);
         for group in &self.project().groups {
             for table in &group.tables {
                 if table.deleted { continue; }
-                for err in validate_table(table, sep, Some(&refs), Some(&cidx)) {
+                for err in validate_table_with_structs(table, sep, Some(&refs), Some(&cidx), Some(&structs)) {
                     out.push((group.name.clone(), table.name.clone(), err));
                 }
             }
@@ -3267,6 +3509,12 @@ impl ProjectEngine {
                 if enum_def.deleted { continue; }
                 for err in validate_enum(enum_def, Some(&cidx)) {
                     out.push((group.name.clone(), enum_def.name.clone(), err));
+                }
+            }
+            for st in &group.structs {
+                if st.deleted { continue; }
+                for err in validate_struct_schema_with_refs(st, Some(&refs), Some(&structs)) {
+                    out.push((group.name.clone(), st.name.clone(), err));
                 }
             }
         }
@@ -3373,10 +3621,11 @@ impl ProjectEngine {
         self.validation_warnings.retain(|(p, g, n, _)| p != pid || g != group || n != name);
         let mut issues: Vec<ValidationError> = Vec::new();
         {
+            let structs = crate::validate::StructIndex::build(&self.project().groups);
             let Some(g) = self.project().groups.iter().find(|g| g.name == group) else { return };
             if let Some(table) = g.tables.iter().find(|t| t.name == name) {
                 if !table.deleted {
-                    issues.extend(validate_table(table, sep, Some(refs), Some(cidx)));
+                    issues.extend(validate_table_with_structs(table, sep, Some(refs), Some(cidx), Some(&structs)));
                 }
             }
             if let Some(constant) = g.constants.iter().find(|c| c.name == name) {
@@ -3387,6 +3636,11 @@ impl ProjectEngine {
             if let Some(enum_def) = g.enums.iter().find(|e| e.name == name) {
                 if !enum_def.deleted {
                     issues.extend(validate_enum(enum_def, Some(cidx)));
+                }
+            }
+            if let Some(st) = g.structs.iter().find(|s| s.name == name) {
+                if !st.deleted {
+                    issues.extend(validate_struct_schema_with_refs(st, Some(&refs), Some(&structs)));
                 }
             }
         }
@@ -3626,6 +3880,7 @@ impl ProjectEngine {
                         for t in &mut g.tables { t.deleted = true; }
                         for c in &mut g.constants { c.deleted = true; }
                         for e in &mut g.enums { e.deleted = true; }
+                        for s in &mut g.structs { s.deleted = true; }
                     }
                     engine.ui_log(format!("已标记删除 Group: {}", group_name));
                 }
@@ -3649,6 +3904,9 @@ impl ProjectEngine {
                 }
                 if let Some(e) = g.enums.iter_mut().find(|e| e.name == node_name) {
                     e.deleted = true;
+                }
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == node_name) {
+                    st.deleted = true;
                 }
             }
             sync_schema_from_groups(engine.project_mut());
@@ -3692,6 +3950,12 @@ impl ProjectEngine {
                         did = true;
                     }
                 }
+                if let Some(st) = g.structs.iter_mut().find(|s| s.name == node_name) {
+                    if st.revertable() {
+                        st.revert_to_saved();
+                        did = true;
+                    }
+                }
             }
             if did {
                 // 表头 / 表名 / # @display 都可能变，schema 投影要重建
@@ -3725,6 +3989,7 @@ impl ProjectEngine {
             NodeKind::Table => g.tables.iter().find(|t| t.name == node_name).cloned().map(NodeBody::Table),
             NodeKind::Constant => g.constants.iter().find(|c| c.name == node_name).cloned().map(NodeBody::Constant),
             NodeKind::Enum => g.enums.iter().find(|e| e.name == node_name).cloned().map(NodeBody::Enum),
+            NodeKind::Struct => g.structs.iter().find(|s| s.name == node_name).cloned().map(NodeBody::Struct),
         };
         let Some(body) = body else {
             self.ui_log(format!("节点不存在: {}/{}/{}", project_id, group, node_name));
@@ -3734,6 +3999,7 @@ impl ProjectEngine {
             NodeBody::Table(_) => "Table",
             NodeBody::Constant(_) => "Constant",
             NodeBody::Enum(_) => "Enum",
+            NodeBody::Struct(_) => "Struct",
         };
         self.node_clipboard = Some(NodeClipboard::Node {
             source_project: project_id.to_string(),
@@ -3790,6 +4056,7 @@ impl ProjectEngine {
                 NodeBody::Table(t) => t.name.clone(),
                 NodeBody::Constant(c) => c.name.clone(),
                 NodeBody::Enum(e) => e.name.clone(),
+                NodeBody::Struct(s) => s.name.clone(),
             };
             // 节点名是项目级平铺命名空间：不能只查目标 Group。
             let mut existing = engine
@@ -3837,6 +4104,15 @@ impl ProjectEngine {
                     e.original_name = final_name.clone();
                     g.enums.push(e);
                     "Enum"
+                }
+                NodeBody::Struct(mut st) => {
+                    st.name = final_name.clone();
+                    st.path = new_path;
+                    st.dirty = true;
+                    st.original_fields.clear();
+                    st.original_name = final_name.clone();
+                    g.structs.push(st);
+                    "Struct"
                 }
             };
             engine.ui_log(format!(
@@ -3890,6 +4166,12 @@ impl ProjectEngine {
             let new = dedupe_node_name(&old, &mut used);
             any_conflict |= new != old;
             nodes.push(PasteNodePreview { kind: NodeKind::Enum, old_name: old, new_name: new.clone(), conflict: new != e.name });
+        }
+        for st in &snapshot.structs {
+            let old = st.name.clone();
+            let new = dedupe_node_name(&old, &mut used);
+            any_conflict |= new != old;
+            nodes.push(PasteNodePreview { kind: NodeKind::Struct, old_name: old, new_name: new.clone(), conflict: new != st.name });
         }
         Some(PasteGroupPreview { group_name, group_conflict, nodes, has_conflict: any_conflict })
     }
@@ -3998,6 +4280,7 @@ impl ProjectEngine {
                                 NodeKind::Table => "Table",
                                 NodeKind::Constant => "Constant",
                                 NodeKind::Enum => "Enum",
+                                NodeKind::Struct => "Struct",
                             },
                             new
                         ));
@@ -4025,6 +4308,10 @@ impl ProjectEngine {
                 let old = e.name.clone();
                 e.name = apply_name(&old, NodeKind::Enum, &mut used_nodes)?;
             }
+            for st in &mut new_group.structs {
+                let old = st.name.clone();
+                st.name = apply_name(&old, NodeKind::Struct, &mut used_nodes)?;
+            }
             rewrite_group_refs(&mut new_group, &mapping);
 
             let is_xlsx = new_group.is_xlsx();
@@ -4049,11 +4336,19 @@ impl ProjectEngine {
                 e.original_rules.clear();
                 e.original_name = e.name.clone();
             }
+            for st in &mut new_group.structs {
+                st.path = if is_xlsx { book.clone() } else { new_dir.join(format!("{}.tbl", st.name)) };
+                st.dirty = true;
+                st.original_fields.clear(); st.saved = false;
+                st.original_encoding = st.encoding;
+                st.original_name = st.name.clone();
+            }
             let summary = format!(
-                "T{}+C{}+E{}",
+                "T{}+C{}+E{}+S{}",
                 new_group.tables.len(),
                 new_group.constants.len(),
                 new_group.enums.len(),
+                new_group.structs.len(),
             );
             new_group.original_name = final_group.clone();
             project.groups.push(new_group);
@@ -4109,6 +4404,7 @@ impl ProjectEngine {
                 crate::tbl::TblFile::Table(t) => t.name.clone(),
                 crate::tbl::TblFile::Constant(c) => c.name.clone(),
                 crate::tbl::TblFile::Enum(e) => e.name.clone(),
+                crate::tbl::TblFile::Struct(s) => s.name.clone(),
             };
             if !crate::validate::is_valid_node_name(&name) {
                 return Err(format!("{} 的节点名不合法: {}", path.display(), name));
@@ -4178,6 +4474,7 @@ impl ProjectEngine {
                         tables: Vec::new(),
                         constants: Vec::new(),
                         enums: Vec::new(),
+                        structs: Vec::new(),
                         is_new: true,
                         storage: crate::model::GroupStorage::Tbl,
                         book_stamp: None,
@@ -4219,6 +4516,16 @@ impl ProjectEngine {
                         e.original_display_field = None;
                         e.original_rules.clear();
                         group.enums.push(e);
+                    }
+                    crate::tbl::TblFile::Struct(mut st) => {
+                        st.name = name.clone();
+                        st.original_name = name.clone();
+                        st.path = path;
+                        st.dirty = false;
+                        st.saved = true;
+                        st.original_fields = st.fields.clone();
+                        st.original_encoding = st.encoding;
+                        group.structs.push(st);
                     }
                 }
             }
@@ -4322,6 +4629,7 @@ impl ProjectEngine {
                         tables: Vec::new(),
                         constants: Vec::new(),
                         enums: Vec::new(),
+                        structs: Vec::new(),
                         is_new: true,
                         storage: crate::model::GroupStorage::Tbl,
                         book_stamp: None,
@@ -4442,6 +4750,7 @@ impl ProjectEngine {
                         tables: Vec::new(),
                         constants: Vec::new(),
                         enums: Vec::new(),
+                        structs: Vec::new(),
                         is_new: true,
                         storage: crate::model::GroupStorage::Tbl,
                         book_stamp: None,
@@ -4635,6 +4944,7 @@ impl ProjectEngine {
                             tables: Vec::new(),
                             constants: Vec::new(),
                             enums: Vec::new(),
+                            structs: Vec::new(),
                             is_new: true,
                             storage: crate::model::GroupStorage::Tbl,
                             book_stamp: None,
@@ -4793,7 +5103,7 @@ impl ProjectEngine {
             return Err(format!("复制失败: {} -> {} ({})", path.display(), target.display(), e));
         }
 
-        let nodes = group.tables.len() + group.constants.len() + group.enums.len();
+        let nodes = group.tables.len() + group.constants.len() + group.enums.len() + group.structs.len();
         let mut group = group;
         group.dir = data_dir.clone();
         group.book_stamp = crate::project::file_stamp(&target);
@@ -4801,6 +5111,7 @@ impl ProjectEngine {
         for t in &mut group.tables { t.path = target.clone(); }
         for c in &mut group.constants { c.path = target.clone(); }
         for e in &mut group.enums { e.path = target.clone(); }
+        for st in &mut group.structs { st.path = target.clone(); }
 
         {
             let project = self.find_project_mut(project_id).expect("opened checked");
@@ -4850,7 +5161,8 @@ impl ProjectEngine {
             }
             ProjectAction::NewTable { project_id, group, name, .. }
             | ProjectAction::NewConstant { project_id, group, name }
-            | ProjectAction::NewEnum { project_id, group, name } => {
+            | ProjectAction::NewEnum { project_id, group, name }
+            | ProjectAction::NewStruct { project_id, group, name, .. } => {
                 let project = project_of(project_id)?;
                 if name.is_empty() {
                     return Err("名称不能为空".to_string());
@@ -4923,6 +5235,7 @@ impl ProjectEngine {
             ProjectAction::NewTable { project_id, .. } => (project_id, "新建 Table"),
             ProjectAction::NewConstant { project_id, .. } => (project_id, "新建 Constant"),
             ProjectAction::NewEnum { project_id, .. } => (project_id, "新建 Enum"),
+            ProjectAction::NewStruct { project_id, .. } => (project_id, "新建 Struct"),
             ProjectAction::RenameGroup { project_id, .. } => (project_id, "重命名 Group"),
             ProjectAction::RenameNode { project_id, .. } => (project_id, "重命名节点"),
             ProjectAction::DeleteProject { project_id } => (project_id, "删除 Project"),
@@ -4952,6 +5265,7 @@ impl ProjectEngine {
                     tables: Vec::new(),
                     constants: Vec::new(),
                     enums: Vec::new(),
+                    structs: Vec::new(),
                     is_new: true,
                     storage: *storage,
                     book_stamp: None,
@@ -5050,6 +5364,25 @@ impl ProjectEngine {
                     self.ui_log(format!("[{}] 新建 Enum: {}/{}", project_id, group, name));
                 }
             }
+            ProjectAction::NewStruct { project_id, group, name, encoding } => {
+                let mut ok = false;
+                if let Some(project) = self.find_project_mut(project_id) {
+                    if let Some(g) = project.groups.iter_mut().find(|g| g.name == *group) {
+                        let path = if g.is_xlsx() { g.book_path() } else { g.dir.join(format!("{}.tbl", name)) };
+                        g.structs.push(StructDef {
+                            name: name.clone(), original_name: name.clone(), path,
+                            encoding: *encoding, original_encoding: *encoding,
+                            fields: Vec::new(), original_fields: Vec::new(),
+                            dirty: true, deleted: false, saved: false,
+                        });
+                        ok = true;
+                    }
+                    sync_schema_from_groups(project);
+                }
+                if ok {
+                    self.ui_log(format!("[{}] 新建 Struct: {}/{}", project_id, group, name));
+                }
+            }
             ProjectAction::RenameGroup { project_id, old_name, new_name } => {
                 // 重命名弹窗预填当前名，直接回车 = 没改名。放过它，免得盘上做一次
                 // A → A 的空 rename、日志里多一条假改名。
@@ -5077,6 +5410,9 @@ impl ProjectEngine {
                         }
                         for e in &mut g.enums {
                             e.path = if is_xlsx { book.clone() } else { new_dir.join(format!("{}.tbl", e.name)) };
+                        }
+                        for st in &mut g.structs {
+                            st.path = if is_xlsx { book.clone() } else { new_dir.join(format!("{}.tbl", st.name)) };
                         }
                     }
                     sync_schema_from_groups(project);
@@ -5119,8 +5455,13 @@ impl ProjectEngine {
                         }
                         if let Some(e) = g.enums.iter_mut().find(|e| e.name == *old_name) {
                             e.name = new_name.clone();
-                            e.path = new_path;
+                            e.path = new_path.clone();
                             e.update_dirty();
+                        }
+                        if let Some(st) = g.structs.iter_mut().find(|s| s.name == *old_name) {
+                            st.name = new_name.clone();
+                            st.path = new_path;
+                            st.update_dirty();
                         }
                     }
                     // 引用跟着改名走（必须在 sync 之前——sync 读的就是这些类型串）
@@ -5157,7 +5498,8 @@ impl ProjectEngine {
             ProjectAction::NewGroup { .. } => {}
             ProjectAction::NewTable { project_id, group, name, .. }
             | ProjectAction::NewConstant { project_id, group, name }
-            | ProjectAction::NewEnum { project_id, group, name } => {
+            | ProjectAction::NewEnum { project_id, group, name }
+            | ProjectAction::NewStruct { project_id, group, name, .. } => {
                 let prev = self.active_idx;
                 if self.set_active_by_id(project_id) {
                     self.revalidate(group, name);
@@ -5342,6 +5684,7 @@ impl ProjectEngine {
                     .map(|t| t.name.as_str())
                     .chain(group.constants.iter().map(|c| c.name.as_str()))
                     .chain(group.enums.iter().map(|e| e.name.as_str()))
+                    .chain(group.structs.iter().map(|s| s.name.as_str()))
                     .collect();
                 for sheet in wb.sheet_collection_no_check() {
                     let name = sheet.name();
@@ -5371,7 +5714,7 @@ impl ProjectEngine {
                 }
             }
         }
-        let nodes = group.tables.len() + group.constants.len() + group.enums.len();
+        let nodes = group.tables.len() + group.constants.len() + group.enums.len() + group.structs.len();
         let rows = group.tables.iter().map(|t| t.records.len()).sum::<usize>()
             + group.constants.iter().map(|c| c.entries.len()).sum::<usize>()
             + group.enums.iter().map(|e| e.entries.len()).sum::<usize>();
@@ -5464,6 +5807,11 @@ impl ProjectEngine {
                             e.dirty = true;
                             e.saved = false;
                         }
+                        for st in &mut group.structs {
+                            st.path = target_dir.join(format!("{}.tbl", st.name));
+                            st.dirty = true;
+                            st.saved = false;
+                        }
                     }
                     GroupStorage::Xlsx => {
                         group.storage = GroupStorage::Xlsx;
@@ -5484,6 +5832,11 @@ impl ProjectEngine {
                             e.path = target_book.clone();
                             e.dirty = true;
                             e.saved = false;
+                        }
+                        for st in &mut group.structs {
+                            st.path = target_book.clone();
+                            st.dirty = true;
+                            st.saved = false;
                         }
                     }
                 }
@@ -5590,12 +5943,13 @@ impl ProjectEngine {
         let sep = &project.schema.separators;
         let refs = RefIndex::build(&project.groups);
         let cidx = RuleIndex::build(&project.groups);
+        let structs = crate::validate::StructIndex::build(&project.groups);
         let allow_ref = self.global_config.ui.as_ref()
             .map_or(true, |u| u.constant_ref_allowed);
         for group in &project.groups {
             for table in &group.tables {
                 if table.deleted { continue; }
-                for err in validate_table(table, sep, Some(&refs), Some(&cidx)) {
+                for err in validate_table_with_structs(table, sep, Some(&refs), Some(&cidx), Some(&structs)) {
                     issues.push((group.name.clone(), table.name.clone(), err));
                 }
             }
@@ -5609,6 +5963,12 @@ impl ProjectEngine {
                 if enum_def.deleted { continue; }
                 for err in validate_enum(enum_def, Some(&cidx)) {
                     issues.push((group.name.clone(), enum_def.name.clone(), err));
+                }
+            }
+            for st in &group.structs {
+                if st.deleted { continue; }
+                for err in validate_struct_schema_with_refs(st, Some(&refs), Some(&structs)) {
+                    issues.push((group.name.clone(), st.name.clone(), err));
                 }
             }
         }
@@ -6016,6 +6376,7 @@ package = \"com.user.kept\"
                 rules: Vec::new(),
                 original_rules: Vec::new(),
             }],
+            structs: Vec::new(),
             is_new: true,
         });
         save_project_files(&mut project);
@@ -6135,6 +6496,7 @@ package = \"com.user.kept\"
                 rules: Vec::new(),
                 original_rules: Vec::new(),
             }],
+            structs: Vec::new(),
             constants: vec![], enums: vec![], is_new: true,
         });
         save_project_files(&mut project);
@@ -6185,6 +6547,7 @@ package = \"com.user.kept\"
             tables: vec![node("Keep"), node("Drop")],
             constants: Vec::new(),
             enums: Vec::new(),
+            structs: Vec::new(),
             is_new: true,
             storage: GroupStorage::Xlsx,
             book_stamp: None,
@@ -6254,7 +6617,7 @@ package = \"com.user.kept\"
             name: "g".into(), original_name: "g".into(),
             dir: project_root.join("config"),
             tables: vec![node("Drop")],
-            constants: Vec::new(), enums: Vec::new(), is_new: true,
+            constants: Vec::new(), enums: Vec::new(), structs: Vec::new(), is_new: true,
             storage: GroupStorage::Xlsx, book_stamp: None,
         });
         let (_, _, warnings, failed) = save_project_files(&mut project);
@@ -6323,6 +6686,7 @@ package = \"com.user.kept\"
             }],
             constants: Vec::new(),
             enums: Vec::new(),
+            structs: Vec::new(),
             is_new: true,
             storage: GroupStorage::Xlsx,
             book_stamp: None,
@@ -6664,6 +7028,7 @@ package = \"com.user.kept\"
             name: "g".into(), original_name: "g".into(),
             dir: dir.join("g"),
             tables: vec![lang], constants: Vec::new(), enums: vec![code],
+            structs: Vec::new(),
             is_new: false, storage: crate::model::GroupStorage::Tbl, book_stamp: None,
         });
 
@@ -6705,7 +7070,7 @@ package = \"com.user.kept\"
         project.groups.push(Group {
             name: "xg".into(), original_name: "xg".into(),
             dir: dir.join("projects").join("p1").join("config"),
-            tables: vec![b], constants: Vec::new(), enums: Vec::new(),
+            tables: vec![b], constants: Vec::new(), enums: Vec::new(), structs: Vec::new(),
             is_new: false, storage: crate::model::GroupStorage::Xlsx, book_stamp: None,
         });
 
@@ -6739,7 +7104,7 @@ package = \"com.user.kept\"
         project.groups.push(Group {
             name: "tg".into(), original_name: "tg".into(),
             dir: dir.join("tg"),
-            tables: vec![a], constants: Vec::new(), enums: Vec::new(),
+            tables: vec![a], constants: Vec::new(), enums: Vec::new(), structs: Vec::new(),
             is_new: false, storage: crate::model::GroupStorage::Tbl, book_stamp: None,
         });
 
@@ -6785,7 +7150,7 @@ package = \"com.user.kept\"
         project.groups.push(Group {
             name: "xg".into(), original_name: "xg".into(),
             dir: dir.join("projects").join("p1").join("config"),
-            tables: vec![t], constants: Vec::new(), enums: Vec::new(),
+            tables: vec![t], constants: Vec::new(), enums: Vec::new(), structs: Vec::new(),
             is_new: false, storage: crate::model::GroupStorage::Xlsx, book_stamp: None,
         });
         let mut engine = ProjectEngine::new(project, GlobalConfig::default());
@@ -7627,6 +7992,7 @@ package = \"com.user.kept\"
                 rules: Vec::new(),
                 original_rules: Vec::new(),
             }],
+            structs: Vec::new(),
             constants: vec![], enums: vec![], is_new: true,
         });
         let mut engine = ProjectEngine::new(project, GlobalConfig::default());
@@ -7749,6 +8115,7 @@ package = \"com.user.kept\"
                 mk("Skill", FieldDef { name: "heroes".into(), desc: "关联英雄".into(),
                     tbl_type: "List<@HeroBase>".into(), export: Export::ClientServer , aux: None, source_col: None}),
             ],
+            structs: Vec::new(),
             constants: vec![], enums: vec![], is_new: true,
         });
         save_project_files(&mut project);
@@ -8103,6 +8470,7 @@ package = \"com.user.kept\"
             }],
             constants: Vec::new(),
             enums: Vec::new(),
+            structs: Vec::new(),
             is_new: true,
             storage: crate::model::GroupStorage::Xlsx,
             book_stamp: None,

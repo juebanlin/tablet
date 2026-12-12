@@ -730,6 +730,7 @@ fn load_tbl_group(name: &str, dir: &Path) -> Result<Group> {
     let mut tables = Vec::new();
     let mut constants = Vec::new();
     let mut enums = Vec::new();
+    let mut structs = Vec::new();
 
     tbl_files.sort();
 
@@ -739,6 +740,7 @@ fn load_tbl_group(name: &str, dir: &Path) -> Result<Group> {
             Ok(TblFile::Table(t)) => tables.push(t),
             Ok(TblFile::Constant(c)) => constants.push(c),
             Ok(TblFile::Enum(e)) => enums.push(e),
+            Ok(TblFile::Struct(s)) => structs.push(s),
             // 解析器已经自带文件路径，这里原样往上抛，别把路径再包一遍
             Err(e) => return Err(e),
         }
@@ -751,6 +753,7 @@ fn load_tbl_group(name: &str, dir: &Path) -> Result<Group> {
         tables,
         constants,
         enums,
+        structs,
         is_new: false,
         storage: GroupStorage::Tbl,
         book_stamp: None,
@@ -784,6 +787,7 @@ pub(crate) fn load_xlsx_group(
     let mut tables = Vec::new();
     let mut constants = Vec::new();
     let mut enums = Vec::new();
+    let mut structs = Vec::new();
 
     for sec in &sections {
         // 存在性必须问 sheet_collection_no_check()：`sheet_by_name()` 对没反序列化的
@@ -824,6 +828,9 @@ pub(crate) fn load_xlsx_group(
             crate::schema_model::SchemaMode::Enum => {
                 enums.push(enum_from_sheet(sec, ws, book_path)?);
             }
+            crate::schema_model::SchemaMode::Struct => {
+                structs.push(struct_from_sheet(sec, ws, book_path)?);
+            }
         }
     }
 
@@ -857,6 +864,7 @@ pub(crate) fn load_xlsx_group(
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: crate::model::StructEncoding::parse(&ws.value((2, 1))).unwrap_or_default(),
         };
         match mode {
             crate::schema_model::SchemaMode::Table => {
@@ -867,6 +875,9 @@ pub(crate) fn load_xlsx_group(
             }
             crate::schema_model::SchemaMode::Enum => {
                 enums.push(enum_from_sheet(&sec, ws, book_path)?);
+            }
+            crate::schema_model::SchemaMode::Struct => {
+                structs.push(struct_from_sheet(&sec, ws, book_path)?);
             }
         }
         if let Some(iss) = issues.as_deref_mut() {
@@ -885,6 +896,7 @@ pub(crate) fn load_xlsx_group(
         tables,
         constants,
         enums,
+        structs,
         is_new: false,
         storage: GroupStorage::Xlsx,
         book_stamp: stamp,
@@ -1136,6 +1148,58 @@ fn enum_from_sheet(
     })
 }
 
+/// Struct sheet → `StructDef`。
+///
+/// 布局（@21）：
+/// - A1 = `@struct`
+/// - B1 = `flat` / `json`（空 = flat）
+/// - 第 2 行：desc | type | name
+/// - 第 3 行起：字段定义
+fn struct_from_sheet(
+    sec: &crate::schema_model::SchemaSection,
+    ws: &umya_spreadsheet::Worksheet,
+    book_path: &Path,
+) -> Result<StructDef> {
+    let encoding_raw = ws.value((2, 1)).trim().to_string();
+    let Some(encoding) = StructEncoding::parse(&encoding_raw) else {
+        anyhow::bail!(
+            "{} 的 Struct sheet {} 编码 {:?} 不合法（只接受 flat / json）",
+            book_path.display(), sec.name, encoding_raw
+        );
+    };
+    let (max_col, max_row) = ws.highest_column_and_row();
+    if max_row < 2 {
+        anyhow::bail!("{} 的 Struct sheet {} 缺少表头行", book_path.display(), sec.name);
+    }
+    // 第 2 行是 name/type/desc；第 3 行起一行一个字段。
+    let _ = max_col;
+    let mut fields = Vec::new();
+    for r in 3..=max_row {
+        let name = ws.value((1, r)).trim().to_string();
+        if name.is_empty() { continue; }
+        fields.push(StructField {
+            name,
+            tbl_type: ws.value((2, r)).trim().to_string(),
+            desc: ws.value((3, r)),
+        });
+    }
+    if fields.is_empty() {
+        anyhow::bail!("{} 的 Struct sheet {} 没有字段行", book_path.display(), sec.name);
+    }
+    Ok(StructDef {
+        name: sec.name.clone(),
+        original_name: sec.name.clone(),
+        path: book_path.to_path_buf(),
+        encoding,
+        original_encoding: encoding,
+        original_fields: fields.clone(),
+        fields,
+        dirty: false,
+        deleted: false,
+        saved: true,
+    })
+}
+
 /// 原生 xlsx 导入用：不依赖 manifest section，直接把 workbook 的所有 sheet 读成节点。
 ///
 /// - `_empty` 是空组占位 sheet，跳过；
@@ -1158,6 +1222,7 @@ pub(crate) fn load_xlsx_group_all_sheets(
     let mut tables = Vec::new();
     let mut constants = Vec::new();
     let mut enums = Vec::new();
+    let mut structs = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
     for sheet_name in sheet_names {
@@ -1184,11 +1249,13 @@ pub(crate) fn load_xlsx_group_all_sheets(
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: crate::model::StructEncoding::parse(&ws.value((2, 1))).unwrap_or_default(),
         };
         match mode {
             SchemaMode::Table => tables.push(table_from_sheet(&sec, ws, book_path)?),
             SchemaMode::Constant => constants.push(constant_from_sheet(&sec, ws, book_path)?),
             SchemaMode::Enum => enums.push(enum_from_sheet(&sec, ws, book_path)?),
+            SchemaMode::Struct => structs.push(struct_from_sheet(&sec, ws, book_path)?),
         }
     }
 
@@ -1199,6 +1266,7 @@ pub(crate) fn load_xlsx_group_all_sheets(
         tables,
         constants,
         enums,
+        structs,
         is_new: false,
         storage: GroupStorage::Xlsx,
         book_stamp: file_stamp(book_path),
@@ -1216,6 +1284,9 @@ fn detect_new_sheet_mode(ws: &umya_spreadsheet::Worksheet) -> Option<crate::sche
     use crate::excel::{HDR_EXPORT, HDR_NAME, HDR_TYPE};
     use crate::schema_model::SchemaMode;
     let cell = |c: u32, r: u32| ws.value((c, r)).trim().to_string();
+    if cell(1, 1) == "@struct" {
+        return Some(SchemaMode::Struct);
+    }
     if cell(1, 1) == "name" && cell(2, 1) == "type" && cell(3, 1) == "value"
         && cell(4, 1) == "export" && cell(5, 1) == "desc"
     {
@@ -1236,7 +1307,9 @@ fn detect_new_sheet_mode(ws: &umya_spreadsheet::Worksheet) -> Option<crate::sche
 fn detect_sheet_mode(ws: &umya_spreadsheet::Worksheet) -> crate::schema_model::SchemaMode {
     use crate::schema_model::SchemaMode;
     let cell = |c: u32| ws.value((c, 1)).trim().to_string();
-    if cell(1) == "name" && cell(2) == "type" && cell(3) == "value"
+    if cell(1) == "@struct" {
+        SchemaMode::Struct
+    } else if cell(1) == "name" && cell(2) == "type" && cell(3) == "value"
         && cell(4) == "export" && cell(5) == "desc"
     {
         SchemaMode::Constant
@@ -1865,6 +1938,7 @@ mistyped = \"block\"
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: Default::default(),
         });
         let group = load_xlsx_group("g", &dir, &schema, &book, None).expect("非规范列不应拖垮加载");
         let t = &group.tables[0];
@@ -1920,6 +1994,7 @@ mistyped = \"block\"
                 preset: Vec::new(),
                 display: None,
                 rules: Vec::new(),
+                struct_encoding: Default::default(),
             });
         }
         std::fs::write(
@@ -1969,6 +2044,7 @@ mistyped = \"block\"
                 preset: Vec::new(),
                 display: None,
                 rules: Vec::new(),
+                struct_encoding: Default::default(),
             });
         }
         std::fs::write(
@@ -2011,6 +2087,7 @@ mistyped = \"block\"
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: Default::default(),
         });
         std::fs::write(
             root.join(PROJECT_MANIFEST_FILE),
@@ -2069,6 +2146,7 @@ mistyped = \"block\"
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: Default::default(),
         });
         std::fs::write(
             root.join(PROJECT_MANIFEST_FILE),
@@ -2124,6 +2202,7 @@ mistyped = \"block\"
             preset: Vec::new(),
             display: None,
             rules: Vec::new(),
+            struct_encoding: Default::default(),
         });
         std::fs::write(
             root.join(PROJECT_MANIFEST_FILE),

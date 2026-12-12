@@ -57,7 +57,7 @@ gm_password | txt             | s  | GM 密码（仅服务端）
 
 读完这份 demo，你已经看过了 tbl 系统几乎所有结构元素：三种 mode、引用类型、嵌套类型、导出标记缩写、固定列约束。下面把每一块拆开来讲。
 
-## 4. 三种 .tbl 模式
+## 4. 四种 .tbl 模式
 
 ### 4.1 Table 模式
 
@@ -108,17 +108,38 @@ gm_password|str            |xxx  |s  |GM密码
 - 枚举内容**写死在生成代码里**，不参与 JSON/XML 数据导出
 - 加载时不需要数据来源——Java 反射用 enum 常量、Go 用 typed int + 包级常量、Lua 用 name→id table
 
-### 4.4 模式速览对照
+### 4.4 Struct 模式
 
-| 维度 | Table | Constant | Enum |
-|------|-------|----------|------|
-| 表头行 | 4 行（desc/export/type/field） | 0 行（5 列固定语义） | 0 行（3 列固定语义） |
-| 主键 | 第一列必须是 `id: int` | 无（每行一个 name） | 第一列 `id: int+`（不为 0） |
-| 引用 `@Xxx` | 允许 | 允许（默认开；`[ui] constant_ref_allowed` 关） | 不适用 |
-| 数据导出 | JSON / XML | JSON / XML | 不导出（写入代码） |
-| 跨平台代码 | Tpl 类（一行一实例） | Tpl 类（每行一字段） | enum / typed int / table |
+```text
+#!tbl v3
+#mode struct
+#encoding flat
+---
+@field kind_type
+  desc:奖励类型
+  type:@HeroBase
+@field count
+  desc:数量
+  type:int
+```
 
-### 4.5 V3 格式（Table 新默认）
+- 只允许 v3；
+- `#encoding` 取 `flat` / `json`，缺省 `flat`；
+- 只有 `@field` 字段定义，没有数据行；
+- Struct 作为独立节点参与 manifest 索引，字段结构由 `.tbl` / xlsx Struct sheet 提供；
+- 字段类型与组合规则见 @21。
+
+### 4.5 模式速览对照
+
+| 维度 | Table | Constant | Enum | Struct |
+|------|-------|----------|------|--------|
+| 表头行 | 4 行（desc/export/type/field） | 0 行（5 列固定语义） | 0 行（3 列固定语义） | 无数据行；`@field` 定义 |
+| 主键 | 第一列必须是 `id: int` | 无（每行一个 name） | 第一列 `id: int+`（不为 0） | 无 |
+| 引用 `@Xxx` | 允许 | 允许（默认开；`[ui] constant_ref_allowed` 关） | 不适用 | 字段可引用 Table / Enum |
+| 数据导出 | JSON / XML | JSON / XML | 不导出（写入代码） | 由使用它的列导出 |
+| 跨平台代码 | Tpl 类（一行一实例） | Tpl 类（每行一字段） | enum / typed int / table | Struct 类 |
+
+### 4.6 V3 格式（Table 新默认）
 
 从 v3 起，**Table 模式**使用逐字段 `key:value` 的块式布局，取代 v2 的 CSV 行列式。新建 Table 默认写 v3（`DEFAULT_TBL_VERSION = V3`）；读取时按首行 `#!tbl v2` / `#!tbl v3` 自动选择编解码器，旧 v2 文件完全兼容。
 
@@ -384,7 +405,7 @@ UI 类型选择器分 [数据类型] / [引用类型] 两个 tab，但只是用�
 # @sep Map.entry = ;
 ```
 
-GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 34 个 leaf）。修改后写回项目 `.tblschema` 并触发该项目全表重校验。
+GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 37 个 leaf）。修改后写回项目 `.tblschema` 并触发该项目全表重校验。
 
 `tablet.toml [separators]` 段降级为「程序级默认值」：仅在「新建空项目」时把当前内存中的默认分隔符**拷贝**到新项目 schema 作为初值，之后该项目不再读取 toml；从模板/文件新建项目则继承 source schema 的 separators。
 
@@ -397,7 +418,7 @@ GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 34
 
 序列化策略：`serialize_tblschema` **只输出与默认值不同的 leaf**——一个完全使用默认分隔符的项目，schema 里看不到任何 `# @sep` 行，保持文件干净。
 
-支持的 34 个 leaf 见 @03.4.9（`SeparatorsSection` 字段）。键名规则：
+支持的 37 个 leaf 见 @03.4.9（`SeparatorsSection` 字段）。键名规则：
 
 - 顶级键：`Tuple2 / Tuple3 / Tuple4 / List / Set`
 - 嵌套键：`Map.kv / Map.entry / List_Tuple2.tuple / List_Tuple2.list / Map_Tuple2.kv / ... / Map_List.entry`
@@ -812,7 +833,7 @@ UI 上是否展示 id 还是 name 由全局开关 `[ui] show_meta_id` 决定（@
 
 格式：`# @sep <key> = <value>`
 
-- key 取自 `SeparatorsSection` 的 34 个 leaf（@7.4）：`Tuple2 / Tuple3 / Tuple4 / List / Set / Map.kv / Map.entry / List_TupleN.tuple / List_TupleN.list / Map_TupleN.{kv,tuple,entry} / Map_List.{kv,item,entry} / List_List.{list,item} / List_Map.{list,entry,kv} / Map_Map.{kv,entry,inner_kv,inner_entry}`
+- key 取自 `SeparatorsSection` 的 37 个 leaf（@7.4）：`Tuple2 / Tuple3 / Tuple4 / List / Set / Struct.field / Map.kv / Map.entry / List_TupleN.tuple / List_TupleN.list / Map_TupleN.{kv,tuple,entry} / Map_List.{kv,item,entry} / List_List.{list,item} / List_Map.{list,entry,kv} / Map_Map.{kv,entry,inner_kv,inner_entry}`
 - value 等号两侧 trim，**值本身不再 trim 内部空格**（保留原样以支持空白类分隔符）
 - 必须出现在第一个 `[group/Name]` 之前；之后的 `# @sep` 视作普通注释（与 `# @meta` 同等约束）
 - 未列出 / 未识别的 key 静默忽略，前向兼容

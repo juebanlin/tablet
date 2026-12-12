@@ -83,6 +83,21 @@ async function menuClick(label) {
   if (!ok) throw new Error(`找不到菜单项: ${label}`);
 }
 
+/** 逐级点开右键子菜单：项目「新建 → Group」、组「新建 → Table（v3）」等。 */
+async function menuClickPath(...labels) {
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i];
+    const ok = await evalJs(`(() => {
+      const el = [...document.querySelectorAll('.ctx-item')].find(e => (e.textContent || '').includes(${JSON.stringify(label)}));
+      if (!el) return false;
+      el.click();
+      return true;
+    })()`);
+    if (!ok) throw new Error(`找不到菜单项: ${labels.slice(0, i + 1).join(" > ")}`);
+    if (i < labels.length - 1) await sleep(80);
+  }
+}
+
 async function modalInput(value) {
   await sleep(120);
   await evalJs(`(() => {
@@ -117,7 +132,7 @@ if (!project) process.exit(1);
 
 // 1. 项目右键 → 新建 Group
 await contextMenu(`document.querySelector('.tree-item[data-key^="p:"]')`, "项目行");
-await menuClick("新建 Group");
+await menuClickPath("新建", "Group");
 await modalInput("qa_group");
 await until(`__tt.state.snapshot.tree.some(r => r.kind === 'group' && r.label === 'qa_group')`, "新建 Group");
 check("新建 Group", true);
@@ -127,7 +142,7 @@ await contextMenu(
   `[...document.querySelectorAll('.tree-item')].find(e => e.dataset.key.startsWith('g:') && e.textContent.includes('qa_group'))`,
   "group qa_group",
 );
-await menuClick("新建 Table");
+await menuClickPath("新建", "Table（v3）");
 await modalInput("QaTable");
 await until(`__tt.state.snapshot.tree.some(r => r.kind === 'table' && r.label === 'QaTable')`, "新建 Table");
 check("新建 Table", true);
@@ -149,7 +164,7 @@ await contextMenu(
   `[...document.querySelectorAll('.tree-item')].find(e => e.dataset.key.startsWith('g:') && e.textContent.includes('qa_group'))`,
   "group qa_group",
 );
-await menuClick("粘贴节点");
+await menuClickPath("粘贴", "粘贴节点");
 await until(`__tt.state.snapshot.tree.some(r => r.label.startsWith('QaTable2_copy'))`, "粘贴节点");
 check("复制 / 粘贴节点", true);
 

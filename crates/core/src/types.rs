@@ -1023,6 +1023,11 @@ pub struct SeparatorsSection {
     pub list: String,
     #[serde(default = "default_semicolon")]
     pub set: String,
+    /// 直接 `@Struct` 单元格的字段分隔符（默认 `,`）。
+    #[serde(default = "default_comma", rename = "Struct")]
+    pub struct_field: String,
+    #[serde(default, rename = "List_Struct")]
+    pub list_struct: ListStructSep,
     #[serde(default)]
     pub map: MapSep,
     #[serde(default, rename = "List_Tuple2")]
@@ -1071,6 +1076,14 @@ pub struct MapTupleSep {
     pub tuple: String,
     #[serde(default = "default_semicolon")]
     pub entry: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListStructSep {
+    #[serde(default = "default_semicolon")]
+    pub list: String,
+    #[serde(default = "default_comma")]
+    pub field: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1131,6 +1144,7 @@ impl Default for MapSep { fn default() -> Self { Self { kv: default_colon(), ent
 impl Default for ListTupleSep { fn default() -> Self { Self { tuple: default_comma(), list: default_semicolon() } } }
 impl Default for MapTupleSep { fn default() -> Self { Self { kv: default_colon(), tuple: default_comma(), entry: default_semicolon() } } }
 impl Default for MapListSep { fn default() -> Self { Self { kv: default_colon(), item: default_comma(), entry: default_semicolon() } } }
+impl Default for ListStructSep { fn default() -> Self { Self { list: default_semicolon(), field: default_comma() } } }
 impl Default for ListListSep { fn default() -> Self { Self { list: default_semicolon(), item: default_comma() } } }
 impl Default for ListMapSep { fn default() -> Self { Self { list: default_semicolon(), entry: default_comma(), kv: default_colon() } } }
 impl Default for MapMapSep { fn default() -> Self { Self { kv: default_colon(), entry: default_semicolon(), inner_entry: default_comma(), inner_kv: default_eq() } } }
@@ -1140,6 +1154,8 @@ impl Default for SeparatorsSection {
         Self {
             tuple2: default_comma(), tuple3: default_comma(), tuple4: default_comma(),
             list: default_semicolon(), set: default_semicolon(),
+            struct_field: default_comma(),
+            list_struct: ListStructSep::default(),
             map: MapSep::default(),
             list_tuple2: ListTupleSep::default(), list_tuple3: ListTupleSep::default(), list_tuple4: ListTupleSep::default(),
             map_tuple2: MapTupleSep::default(), map_tuple3: MapTupleSep::default(), map_tuple4: MapTupleSep::default(),
@@ -1163,7 +1179,7 @@ impl Default for SeparatorsSection {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SepKey {
     Tuple2, Tuple3, Tuple4,
-    List, Set,
+    List, Set, StructField, ListStructList, ListStructField,
     MapKv, MapEntry,
     ListTuple2Tuple, ListTuple2List,
     ListTuple3Tuple, ListTuple3List,
@@ -1179,8 +1195,8 @@ pub enum SepKey {
 
 impl SepKey {
     /// 全部 25 项；JSON / XML 输出按本顺序遍历。
-    pub const ALL: [SepKey; 34] = [
-        SepKey::List, SepKey::Set,
+    pub const ALL: [SepKey; 37] = [
+        SepKey::List, SepKey::Set, SepKey::StructField, SepKey::ListStructList, SepKey::ListStructField,
         SepKey::Tuple2, SepKey::Tuple3, SepKey::Tuple4,
         SepKey::MapKv, SepKey::MapEntry,
         SepKey::ListTuple2Tuple, SepKey::ListTuple2List,
@@ -1203,6 +1219,9 @@ impl SepKey {
             SepKey::Tuple4 => "Tuple4",
             SepKey::List => "List",
             SepKey::Set => "Set",
+            SepKey::StructField => "Struct.field",
+            SepKey::ListStructList => "List_Struct.list",
+            SepKey::ListStructField => "List_Struct.field",
             SepKey::MapKv => "Map.kv",
             SepKey::MapEntry => "Map.entry",
             SepKey::ListTuple2Tuple => "List_Tuple2.tuple",
@@ -1243,6 +1262,9 @@ impl SepKey {
             SepKey::Tuple4 => "tuple4",
             SepKey::List => "list",
             SepKey::Set => "set",
+            SepKey::StructField => "struct_field",
+            SepKey::ListStructList => "list_struct_list",
+            SepKey::ListStructField => "list_struct_field",
             SepKey::MapKv => "map_kv",
             SepKey::MapEntry => "map_entry",
             SepKey::ListTuple2Tuple => "list_tuple2_tuple",
@@ -1288,6 +1310,9 @@ impl SepKey {
             SepKey::Tuple4 => &sep.tuple4,
             SepKey::List => &sep.list,
             SepKey::Set => &sep.set,
+            SepKey::StructField => &sep.struct_field,
+            SepKey::ListStructList => &sep.list_struct.list,
+            SepKey::ListStructField => &sep.list_struct.field,
             SepKey::MapKv => &sep.map.kv,
             SepKey::MapEntry => &sep.map.entry,
             SepKey::ListTuple2Tuple => &sep.list_tuple2.tuple,
@@ -1328,6 +1353,9 @@ impl SepKey {
             SepKey::Tuple4 => sep.tuple4 = v,
             SepKey::List => sep.list = v,
             SepKey::Set => sep.set = v,
+            SepKey::StructField => sep.struct_field = v,
+            SepKey::ListStructList => sep.list_struct.list = v,
+            SepKey::ListStructField => sep.list_struct.field = v,
             SepKey::MapKv => sep.map.kv = v,
             SepKey::MapEntry => sep.map.entry = v,
             SepKey::ListTuple2Tuple => sep.list_tuple2.tuple = v,

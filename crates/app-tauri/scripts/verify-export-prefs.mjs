@@ -35,6 +35,7 @@ await evalJs(`document.getElementById('ex-none').click()`);
 await evalJs(`(() => { for (const f of ['json','lua']) { const i=document.querySelector('#ex-formats input[data-fmt="'+f+'"]'); i.checked=true; i.dispatchEvent(new Event('change',{bubbles:true})); } })()`);
 await sleep(400);
 await evalJs(`document.getElementById('ex-cancel').click()`);
+await until(`document.getElementById('export-dialog').hidden`, "关闭导出对话框");
 await evalJs(`document.getElementById('btn-export').click()`);
 await until(`!document.getElementById('export-dialog').hidden`, "再次打开");
 await sleep(300);
@@ -45,6 +46,7 @@ check("重开沿用上次勾选", JSON.stringify(first) === JSON.stringify(["jso
 await evalJs(`document.querySelector('#export-dialog [data-expre="data"]').click()`);
 await sleep(400);
 await evalJs(`document.getElementById('ex-cancel').click()`);
+await until(`document.getElementById('export-dialog').hidden`, "关闭导出对话框(2)");
 await evalJs(`document.getElementById('btn-export').click()`);
 await until(`!document.getElementById('export-dialog').hidden`, "第三次打开");
 await sleep(300);

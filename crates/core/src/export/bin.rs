@@ -75,8 +75,26 @@ fn push_str(out: &mut Vec<u8>, s: &str) {
 }
 
 /// 列类型标签：标量走定长数组，其余（含所有复合类型）v1 存原文本。
+fn is_struct_type(t: &TblType, structs: &std::collections::HashSet<String>) -> bool {
+    match t.paradigm {
+        Paradigm::Ref => t.ref_name.as_deref().is_some_and(|n| structs.contains(n)),
+        Paradigm::List => matches!(t.params.first(), Some(crate::types::TypeParam::Ref(n)) if structs.contains(n)),
+        _ => false,
+    }
+}
+
 pub fn tag_of(tbl_type: Option<&TblType>) -> u8 {
+    tag_of_with_structs(tbl_type, None)
+}
+
+fn tag_of_with_structs(
+    tbl_type: Option<&TblType>,
+    structs: Option<&std::collections::HashSet<String>>,
+) -> u8 {
     let Some(t) = tbl_type else { return TAG_STR };
+    if let Some(structs) = structs {
+        if is_struct_type(t, structs) { return TAG_RAW; }
+    }
     match t.paradigm {
         Paradigm::Base => match t.params.first() {
             Some(crate::types::TypeParam::Base(BaseType::Int)) => TAG_I32,
@@ -166,6 +184,13 @@ impl ColSpec {
 
 /// 计算一个 Table 的 schema 指纹：节点名 + 列名 + 列类型 + 列标签。
 pub fn schema_hash_table(table: &Table) -> u64 {
+    schema_hash_table_with_structs(table, None)
+}
+
+pub(crate) fn schema_hash_table_with_structs(
+    table: &Table,
+    structs: Option<&std::collections::HashSet<String>>,
+) -> u64 {
     let mut buf = Vec::new();
     push_str(&mut buf, &table.name);
     push_u16(&mut buf, KIND_TABLE);
@@ -173,7 +198,7 @@ pub fn schema_hash_table(table: &Table) -> u64 {
         if f.is_aux() || matches!(f.export, Export::None) { continue; }
         push_str(&mut buf, &f.name);
         push_str(&mut buf, &f.tbl_type);
-        buf.push(tag_of(TblType::parse(&f.tbl_type).as_ref()));
+        buf.push(tag_of_with_structs(TblType::parse(&f.tbl_type).as_ref(), structs));
     }
     fnv1a64(&buf)
 }
@@ -187,6 +212,14 @@ fn sep_pairs(sep: &SeparatorsSection) -> Vec<(String, String)> {
 
 /// 编码一张 Table（单节点 payload）。
 pub fn encode_table(table: &Table, sep: &SeparatorsSection) -> Vec<u8> {
+    encode_table_with_structs(table, sep, None)
+}
+
+fn encode_table_with_structs(
+    table: &Table,
+    sep: &SeparatorsSection,
+    structs: Option<&std::collections::HashSet<String>>,
+) -> Vec<u8> {
     let cols: Vec<ColSpec> = table
         .schema
         .fields
@@ -196,7 +229,7 @@ pub fn encode_table(table: &Table, sep: &SeparatorsSection) -> Vec<u8> {
         .map(|(ci, f)| ColSpec {
             name: f.name.clone(),
             type_str: f.tbl_type.clone(),
-            tag: tag_of(TblType::parse(&f.tbl_type).as_ref()),
+            tag: tag_of_with_structs(TblType::parse(&f.tbl_type).as_ref(), structs),
             values: table
                 .records
                 .iter()
@@ -207,7 +240,7 @@ pub fn encode_table(table: &Table, sep: &SeparatorsSection) -> Vec<u8> {
     encode_payload(
         &table.name,
         KIND_TABLE,
-        schema_hash_table(table),
+        schema_hash_table_with_structs(table, structs),
         &cols,
         &sep_pairs(sep),
         table.records.len() as u32,
@@ -328,6 +361,13 @@ fn collect_table_payloads(
     filter: &DataFilter,
 ) -> Vec<(String, Vec<u8>)> {
     let sep = &project.schema.separators;
+    let structs: std::collections::HashSet<String> = project
+        .groups
+        .iter()
+        .flat_map(|g| g.structs.iter())
+        .filter(|s| !s.deleted)
+        .map(|s| s.name.clone())
+        .collect();
     let mut entries = Vec::new();
     for group in &project.groups {
         if !filter.matches_group(&group.name) {
@@ -337,7 +377,7 @@ fn collect_table_payloads(
             if table.deleted || !filter.matches_node(&table.name) {
                 continue;
             }
-            entries.push((table.name.clone(), encode_table(table, sep)));
+            entries.push((table.name.clone(), encode_table_with_structs(table, sep, Some(&structs))));
         }
         for constant in &group.constants {
             if constant.deleted || !filter.matches_node(&constant.name) {

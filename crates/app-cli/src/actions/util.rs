@@ -58,6 +58,19 @@ fn format_tbl_file(tbl: &TblFile) -> String {
             out.push_str("]}");
             out
         }
+        TblFile::Struct(st) => {
+            let mut out = String::new();
+            out.push_str(&format!("{{\"type\":\"struct\",\"name\":\"{}\",\"encoding\":\"{}\",\"fields\":[", st.name, st.encoding.as_str()));
+            for (i, f) in st.fields.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&format!(
+                    "{{\"name\":\"{}\",\"type\":\"{}\",\"desc\":\"{}\"}}",
+                    escape_json(&f.name), escape_json(&f.tbl_type), escape_json(&f.desc)
+                ));
+            }
+            out.push_str("]}");
+            out
+        }
         TblFile::Enum(e) => {
             let mut out = String::new();
             out.push_str(&format!("{{\"type\":\"enum\",\"name\":\"{}\",\"entries\":[", e.name));
@@ -85,6 +98,7 @@ fn format_schema(schema: &tablet_core::schema_model::TblSchema) -> String {
             SchemaMode::Table => "table",
             SchemaMode::Constant => "constant",
             SchemaMode::Enum => "enum",
+            SchemaMode::Struct => "struct",
         };
         out.push_str(&format!(
             "{{\"group\":\"{}\",\"name\":\"{}\",\"kind\":\"{}\"}}",
@@ -122,6 +136,9 @@ pub fn run_validate_tbl(
         }
         TblFile::Enum(e) => {
             tablet_core::validate::validate_enum(e, None)
+        }
+        TblFile::Struct(st) => {
+            tablet_core::validate::validate_struct_schema(st)
         }
     };
     let msgs: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
@@ -188,6 +205,7 @@ pub fn run_tbl_to_xlsx(tbl_path: &Path, output: &Path) -> Result<()> {
         TblFile::Table(t) => tablet_core::excel::export_table_book(t)?,
         TblFile::Constant(c) => tablet_core::excel::export_constant_book(c)?,
         TblFile::Enum(e) => tablet_core::excel::export_enum_book(e)?,
+        TblFile::Struct(st) => tablet_core::excel::export_struct_book(st)?,
     };
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -262,12 +280,13 @@ pub fn run_fmt(path: &Path, in_place: bool) -> Result<Option<String>> {
 }
 
 fn fmt_single_file(path: &Path, in_place: bool) -> Result<Option<String>> {
-    use tablet_core::tbl::{serialize_table, serialize_constant, serialize_enum};
+    use tablet_core::tbl::{serialize_table, serialize_constant, serialize_enum, serialize_struct};
     let tbl = parse_tbl(path)?;
     let output = match &tbl {
         TblFile::Table(t) => serialize_table(t),
         TblFile::Constant(c) => serialize_constant(c),
         TblFile::Enum(e) => serialize_enum(e),
+        TblFile::Struct(st) => serialize_struct(st),
     };
     if in_place {
         std::fs::write(path, &output)?;
@@ -311,6 +330,12 @@ fn stat_file(path: &Path) -> Result<String> {
             out.push_str("类型: enum\n");
             out.push_str(&format!("条目: {}\n", e.entries.len()));
         }
+        TblFile::Struct(st) => {
+            out.push_str(&format!("类型: struct ({})
+", st.encoding.as_str()));
+            out.push_str(&format!("字段: {}
+", st.fields.len()));
+        }
     }
     Ok(out)
 }
@@ -319,6 +344,7 @@ fn stat_dir(dir: &Path) -> Result<String> {
     let mut tables = 0usize;
     let mut constants = 0usize;
     let mut enums = 0usize;
+    let mut structs = 0usize;
     let mut total_rows = 0usize;
     let mut total_files = 0usize;
 
@@ -329,6 +355,7 @@ fn stat_dir(dir: &Path) -> Result<String> {
                 TblFile::Table(t) => { tables += 1; total_rows += t.records.len(); }
                 TblFile::Constant(c) => { constants += 1; total_rows += c.entries.len(); }
                 TblFile::Enum(e) => { enums += 1; total_rows += e.entries.len(); }
+                TblFile::Struct(_) => { structs += 1; }
             }
         }
     })?;

@@ -141,7 +141,8 @@ const revealed = await evalJs(`(() => {
   const b = s.getBoundingClientRect();
   return { visible: r.right <= b.right + 1 && r.left >= b.left, left: s.scrollLeft, max: s.scrollWidth - s.clientWidth };
 })()`);
-check("插入后新列自动可见", revealed.visible && revealed.left >= revealed.max - 40, revealed);
+// 末尾有一条 SPACER_W 空白列，新列滚到右边界时 scrollLeft 不会等于 max。
+check("插入后新列自动可见", revealed.visible, revealed);
 
 // 3. 拖选：选区半透明（网格线还在）、当前格不再画描边。
 await evalJs(`(() => {

@@ -148,6 +148,7 @@ fn parse_schema(content: &str) -> Result<TblSchema> {
                     SchemaMode::Table => sec.fields.len(),
                     SchemaMode::Constant => 5, // name | type | value | export | desc
                     SchemaMode::Enum => 3,     // id | name | desc
+                    SchemaMode::Struct => sec.fields.len(), // name | type | desc
                 };
                 // 空表（一个字段都没有）交给后面的「表没有定义任何字段」，这里不抢答
                 let check_cols = !matches!(sec.mode, SchemaMode::Table) || !sec.fields.is_empty();
@@ -172,12 +173,16 @@ fn parse_schema(content: &str) -> Result<TblSchema> {
                 sec.preset.push(cells);
             } else {
                 match sec.mode {
-                    SchemaMode::Table => {
+                    SchemaMode::Table | SchemaMode::Struct => {
                         let field = parse_field_line(trimmed, line_num, &sec.mode)?;
                         sec.fields.push(field);
                     }
                     SchemaMode::Constant | SchemaMode::Enum => {
-                        let mode_name = if matches!(sec.mode, SchemaMode::Constant) { "constant" } else { "enum" };
+                        let mode_name = match sec.mode {
+                            SchemaMode::Constant => "constant",
+                            SchemaMode::Enum => "enum",
+                            _ => "struct",
+                        };
                         bail!(
                             "line {}: [{}/{}] {} 段不允许直接的数据行（如需预设值请放进 `# @preset` 块）",
                             line_num + 1, sec.group, sec.name, mode_name
@@ -279,6 +284,18 @@ fn parse_field_line(line: &str, line_num: usize, mode: &SchemaMode) -> Result<Sc
                 desc: parts.get(2).map(|s| s.trim().to_string()).unwrap_or_default(),
             })
         }
+        SchemaMode::Struct => {
+            // struct 字段行：name | type | desc（没有 export）
+            if parts.len() < 2 {
+                bail!("line {}: struct field needs at least name|type", line_num + 1);
+            }
+            Ok(SchemaField {
+                name: parts[0].trim().to_string(),
+                tbl_type: parts[1].trim().to_string(),
+                export: String::new(),
+                desc: parts.get(2).map(|s| s.trim().to_string()).unwrap_or_default(),
+            })
+        }
         _ => {
             if parts.len() < 3 {
                 bail!("line {}: field needs at least name|type|export", line_num + 1);
@@ -354,11 +371,20 @@ pub fn serialize_tblschema(schema: &TblSchema) -> String {
         // 被引用展示列（@10）：非默认时输出。
         write_display(&mut s, sec);
 
-        // 仅 Table 段输出列声明；Constant / Enum 段是「结构在项目 .tbl 里」，schema 只留段头。
-        if matches!(sec.mode, SchemaMode::Table) {
-            for f in &sec.fields {
-                writeln!(s, "{} | {} | {} | {}", f.name, f.tbl_type, f.export, f.desc).unwrap();
+        // Table 段输出四列；Struct 段输出 name | type | desc；
+        // Constant / Enum 段是「结构在项目 .tbl 里」，schema 只留段头。
+        match sec.mode {
+            SchemaMode::Table => {
+                for f in &sec.fields {
+                    writeln!(s, "{} | {} | {} | {}", f.name, f.tbl_type, f.export, f.desc).unwrap();
+                }
             }
+            SchemaMode::Struct => {
+                for f in &sec.fields {
+                    writeln!(s, "{} | {} | {}", f.name, f.tbl_type, f.desc).unwrap();
+                }
+            }
+            _ => {}
         }
 
         write_rules(&mut s, sec);
@@ -438,6 +464,24 @@ mod tests {
     /// 它们会变成 `.tbl` 文件名、目录名和生成代码里的类名。以前只有 GUI 的
     /// 「新建节点」对话框校验，`project new --from-file` / `util parse-schema`
     /// 一路放行 —— 然后生成出 `bad_nameTpl.java` 这种编译不过的代码。
+    #[test]
+    fn struct_section_round_trips() {
+        let src = "#!tblschema v1\n[hero/RewardEntry] struct flat\nkind_type | @HeroBase | 奖励类型\ncount | int | 数量\n";
+        let schema = parse_tblschema(src).expect("parse struct schema");
+        let sec = &schema.sections[0];
+        assert_eq!(sec.mode, SchemaMode::Struct);
+        assert_eq!(sec.struct_encoding, crate::model::StructEncoding::Flat);
+        assert_eq!(sec.fields.len(), 2);
+        assert_eq!(sec.fields[0].name, "kind_type");
+        assert_eq!(sec.fields[0].tbl_type, "@HeroBase");
+        assert_eq!(sec.fields[0].export, "");
+        let out = serialize_tblschema(&schema);
+        assert!(out.contains("[hero/RewardEntry] struct flat"), "{out}");
+        assert!(out.contains("kind_type | @HeroBase | 奖励类型"), "{out}");
+        let back = parse_tblschema(&out).expect("reparse");
+        assert_eq!(back.sections[0].fields, sec.fields);
+    }
+
     #[test]
     fn section_and_group_names_are_checked_at_parse_time() {
         let bad_section = "#!tblschema v1\n\n[hero/bad_name] table\nid | int | cs | ID\n";
@@ -522,6 +566,7 @@ id | int | cs | x
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         let out = serialize_tblschema(&schema);
         assert!(!out.contains("# @sep"), "默认值不应输出 sep 行: {}", out);
@@ -547,6 +592,7 @@ id | int | cs | x
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         let out = serialize_tblschema(&schema);
         assert!(out.contains("# @sep Map.entry = ,"), "应写出 Map.entry: {}", out);
@@ -687,6 +733,7 @@ id | int | cs | x
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         let txt = serialize_tblschema(&s);
         assert!(txt.contains("# @meta id: demo"));
@@ -954,6 +1001,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
                 SchemaSection {
                     group: "global".into(),
@@ -967,6 +1015,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
                 SchemaSection {
                     group: "hero".into(),
@@ -980,6 +1029,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
             ],
         };
@@ -1018,6 +1068,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
                 SchemaSection {
                     group: "g".into(),
@@ -1031,6 +1082,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
             ],
         };
@@ -1058,6 +1110,7 @@ id | int | cs | x
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         schema.sections.push(SchemaSection {
             group: "hero".into(), name: "HeroType".into(), mode: SchemaMode::Enum,
@@ -1065,6 +1118,7 @@ id | int | cs | x
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         schema.sections.push(SchemaSection {
             group: "g".into(), name: "Plain".into(), mode: SchemaMode::Table,
@@ -1073,6 +1127,7 @@ id | int | cs | x
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         let txt = serialize_tblschema(&schema);
         assert!(txt.contains("[hero/HeroBase] table\n# @display: name"), "txt = {}", txt);
@@ -1101,6 +1156,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
                 SchemaSection {
                     group: "hero".into(), name: "HeroType".into(), mode: SchemaMode::Enum,
@@ -1108,6 +1164,7 @@ id | int | cs | x
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
             ],
         };
@@ -1134,6 +1191,7 @@ id | int | cs | x
                 rules: Vec::new(),
                 original_rules: Vec::new(),
             }],
+            structs: Vec::new(),
             is_new: false,
         }];
         apply_display_to_groups(&mut groups, &schema);
@@ -1308,6 +1366,7 @@ id | int | cs | x
             }],
             constants: Vec::new(),
             enums: Vec::new(),
+            structs: Vec::new(),
             is_new: false,
             storage: GroupStorage::Tbl,
             book_stamp: None,

@@ -75,7 +75,7 @@ const defaults = await evalJs(`({
 })`);
 check(
   "全局设置默认值",
-  defaults.header === "single" && defaults.data === "double" && !!defaults.level && defaults.seps === 25,
+  defaults.header === "single" && defaults.data === "double" && !!defaults.level && defaults.seps === 37,
   defaults,
 );
 

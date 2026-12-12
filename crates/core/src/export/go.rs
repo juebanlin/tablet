@@ -51,6 +51,39 @@ fn go_type_for(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
     }
 }
 
+fn go_type_for_structs(tbl_type_str: &str, enum_names: &HashSet<String>, structs: &HashSet<String>) -> String {
+    if let Some(t) = TblType::parse(tbl_type_str) {
+        if t.paradigm == Paradigm::Ref {
+            if let Some(name) = t.ref_name.as_deref() {
+                if structs.contains(name) { return format!("{}Struct", name); }
+            }
+        }
+        if t.paradigm == Paradigm::List {
+            if let Some(TypeParam::Ref(name)) = t.params.first() {
+                if structs.contains(name) { return format!("[]{}Struct", name); }
+            }
+        }
+    }
+    go_type_for(tbl_type_str, enum_names)
+}
+
+fn parse_expr_structs(raw: &str, t: &TblType, sep: &str, enum_names: &HashSet<String>, structs: &HashSet<String>, json_structs: &HashSet<String>) -> String {
+    if t.paradigm == Paradigm::Ref {
+        if let Some(name) = t.ref_name.as_deref() {
+            if json_structs.contains(name) { return format!("parse{}StructJson({}, {})", name, raw, sep); }
+            if structs.contains(name) { return format!("parse{}Struct({}, {})", name, raw, sep); }
+        }
+    }
+    if t.paradigm == Paradigm::List {
+        if let Some(TypeParam::Ref(name)) = t.params.first() {
+            if structs.contains(name) {
+                return format!("parse{}StructList({}, {})", name, raw, sep);
+            }
+        }
+    }
+    parse_expr_for(raw, t, sep, enum_names)
+}
+
 // 自定义 go 类型表达：Tuple 用泛型结构体，避免裸数组无法承载混合类型
 fn t_go_decl(t: &TblType) -> String {
     let p = &t.params;
@@ -328,18 +361,33 @@ pub fn export_all_go(project: &Project) -> Result<super::ExportResult> {
         .filter(|e| !e.deleted)
         .map(|e| e.name.clone())
         .collect();
+    let structs: HashSet<String> = project.groups.iter()
+        .flat_map(|g| g.structs.iter())
+        .filter(|s| !s.deleted)
+        .map(|s| s.name.clone())
+        .collect();
+    let json_structs: HashSet<String> = project.groups.iter()
+        .flat_map(|g| g.structs.iter())
+        .filter(|s| !s.deleted && s.encoding == crate::model::StructEncoding::Json)
+        .map(|s| s.name.clone())
+        .collect();
 
     for group in &project.groups {
+        for st in &group.structs {
+            if st.deleted { continue; }
+            let content = gen_struct_file(st, pkg, &enum_names, &structs);
+            collect(&output_dir, &format!("{}_struct.go", to_snake_case(&st.name)), &content);
+        }
         for table in &group.tables {
             if table.deleted { continue; }
-            let content = gen_table_tpl(table, pkg, &group.name, &enum_names, custom_regions);
+            let content = gen_table_tpl(table, pkg, &group.name, &enum_names, &structs, &json_structs, custom_regions);
             let filename = format!("{}_tpl.go", to_snake_case(&table.name));
             collect(&output_dir, &filename, &content);
         }
 
         for constant in &group.constants {
             if constant.deleted { continue; }
-            let content = gen_constant_tpl(constant, pkg, &group.name, &enum_names, custom_regions);
+            let content = gen_constant_tpl(constant, pkg, &group.name, &enum_names, &structs, &json_structs, custom_regions);
             let filename = format!("{}_tpl.go", to_snake_case(&constant.name));
             collect(&output_dir, &filename, &content);
         }
@@ -361,7 +409,72 @@ const GEN_PARSE_STR: &str = r#"package {{PACKAGE}}
 func parseStr(raw string) string { return raw }
 "#;
 
-fn gen_table_tpl(table: &Table, pkg: &str, _group: &str, enum_names: &HashSet<String>, custom_regions: bool) -> String {
+fn gen_struct_file(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, structs: &HashSet<String>) -> String {
+    let mut s = String::new();
+    let cls = format!("{}Struct", st.name);
+    writeln!(s, "package {}", pkg).unwrap();
+    writeln!(s).unwrap();
+    writeln!(s, "import (").unwrap();
+    writeln!(s, "\t\"encoding/json\"").unwrap();
+    writeln!(s, "\t\"strings\"").unwrap();
+    writeln!(s, ")").unwrap();
+    writeln!(s).unwrap();
+    writeln!(s, "type {} struct {{", cls).unwrap();
+    for f in &st.fields {
+        writeln!(s, "\t{} {} `json:\"{}\"`", go_field_name(&f.name), go_type_for_structs(&f.tbl_type, enum_names, structs), f.name).unwrap();
+    }
+    writeln!(s, "}}").unwrap();
+    writeln!(s).unwrap();
+    // flat parse
+    writeln!(s, "func parse{}Struct(raw string, sep SepConfig) {} {{", st.name, cls).unwrap();
+    writeln!(s, "\treturn parse{}StructWithSep(raw, sep, sep.StructField)", st.name).unwrap();
+    writeln!(s, "}}").unwrap();
+    writeln!(s).unwrap();
+    writeln!(s, "func parse{}StructWithSep(raw string, sep SepConfig, fieldSep string) {} {{", st.name, cls).unwrap();
+    writeln!(s, "\tparts := strings.Split(raw, fieldSep)").unwrap();
+    writeln!(s, "\tvar o {}", cls).unwrap();
+    for (i, f) in st.fields.iter().enumerate() {
+        if let Some(t) = TblType::parse(&f.tbl_type) {
+            let expr = match &t.paradigm {
+                Paradigm::Base => format!("{}(parts[{}])", base_parse_fn(t.params.first().map(|p| match p { TypeParam::Base(bt) => *bt, _ => BaseType::Int }).unwrap_or(BaseType::Int)), i),
+                Paradigm::Ref => {
+                    if let Some(name) = t.ref_name.as_deref() {
+                        if enum_names.contains(name) { format!("{}Enum(parseInt32(parts[{}]))", name, i) }
+                        else { format!("parseInt32(parts[{}])", i) }
+                    } else { "0".to_string() }
+                }
+                _ => "nil".to_string(),
+            };
+            writeln!(s, "\tif len(parts) > {} {{ o.{} = {} }}", i, go_field_name(&f.name), expr).unwrap();
+        }
+    }
+    writeln!(s, "\treturn o").unwrap();
+    writeln!(s, "}}").unwrap();
+    writeln!(s).unwrap();
+    // json parse
+    writeln!(s, "func parse{}StructJson(raw string, sep SepConfig) {} {{", st.name, cls).unwrap();
+    writeln!(s, "\tvar o {}", cls).unwrap();
+    writeln!(s, "\t_ = json.Unmarshal([]byte(raw), &o)").unwrap();
+    writeln!(s, "\treturn o").unwrap();
+    writeln!(s, "}}").unwrap();
+    writeln!(s).unwrap();
+    // list
+    writeln!(s, "func parse{}StructList(raw string, sep SepConfig) []{} {{", st.name, cls).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "\tvar out []{}", cls).unwrap();
+        writeln!(s, "\t_ = json.Unmarshal([]byte(raw), &out)").unwrap();
+        writeln!(s, "\treturn out").unwrap();
+    } else {
+        writeln!(s, "\tvar out []{};", cls).unwrap();
+        writeln!(s, "\tif raw == \"\" {{ return out }}").unwrap();
+        writeln!(s, "\tfor _, item := range strings.Split(raw, sep.ListStructList) {{ out = append(out, parse{}StructWithSep(item, sep, sep.ListStructField)) }}", st.name).unwrap();
+        writeln!(s, "\treturn out").unwrap();
+    }
+    writeln!(s, "}}").unwrap();
+    s
+}
+
+fn gen_table_tpl(table: &Table, pkg: &str, _group: &str, enum_names: &HashSet<String>, structs: &HashSet<String>, json_structs: &HashSet<String>, custom_regions: bool) -> String {
     let mut s = String::new();
     let cls = format!("{}Tpl", table.name);
     let key = table.name.clone();
@@ -376,7 +489,7 @@ fn gen_table_tpl(table: &Table, pkg: &str, _group: &str, enum_names: &HashSet<St
     // struct
     writeln!(s, "type {} struct {{", cls).unwrap();
     for f in &fields {
-        writeln!(s, "\t{} {} // {}", go_field_name(&f.name), go_type_for(&f.tbl_type, enum_names),
+        writeln!(s, "\t{} {} // {}", go_field_name(&f.name), go_type_for_structs(&f.tbl_type, enum_names, structs),
             super::field_comment(&f.desc, &f.tbl_type)).unwrap();
     }
     writeln!(s, "}}").unwrap();
@@ -395,7 +508,7 @@ fn gen_table_tpl(table: &Table, pkg: &str, _group: &str, enum_names: &HashSet<St
         match TblType::parse(&f.tbl_type) {
             Some(t) => {
                 writeln!(s, "\tif raw, ok := row[\"{}\"]; ok && raw != \"\" {{", key_name).unwrap();
-                writeln!(s, "\t\tobj.{} = {}", go_field, parse_expr_for("raw", &t, "sep", enum_names)).unwrap();
+                writeln!(s, "\t\tobj.{} = {}", go_field, parse_expr_structs("raw", &t, "sep", enum_names, structs, json_structs)).unwrap();
                 writeln!(s, "\t}}").unwrap();
             }
             None => {
@@ -434,7 +547,7 @@ fn gen_table_tpl(table: &Table, pkg: &str, _group: &str, enum_names: &HashSet<St
     s
 }
 
-fn gen_constant_tpl(constant: &Constant, pkg: &str, _group: &str, enum_names: &HashSet<String>, custom_regions: bool) -> String {
+fn gen_constant_tpl(constant: &Constant, pkg: &str, _group: &str, enum_names: &HashSet<String>, structs: &HashSet<String>, json_structs: &HashSet<String>, custom_regions: bool) -> String {
     let mut s = String::new();
     let cls = format!("{}Tpl", constant.name);
     let key = constant.name.clone();
@@ -449,7 +562,7 @@ fn gen_constant_tpl(constant: &Constant, pkg: &str, _group: &str, enum_names: &H
     // struct
     writeln!(s, "type {} struct {{", cls).unwrap();
     for e in &entries {
-        writeln!(s, "\t{} {} // {}", go_field_name(&e.name), go_type_for(&e.tbl_type, enum_names),
+        writeln!(s, "\t{} {} // {}", go_field_name(&e.name), go_type_for_structs(&e.tbl_type, enum_names, structs),
             super::field_comment(&e.desc, &e.tbl_type)).unwrap();
     }
     writeln!(s, "}}").unwrap();
@@ -468,7 +581,7 @@ fn gen_constant_tpl(constant: &Constant, pkg: &str, _group: &str, enum_names: &H
         match TblType::parse(&e.tbl_type) {
             Some(t) => {
                 writeln!(s, "\tif raw, ok := row[\"{}\"]; ok && raw != \"\" {{", key_name).unwrap();
-                writeln!(s, "\t\tobj.{} = {}", go_field, parse_expr_for("raw", &t, "sep", enum_names)).unwrap();
+                writeln!(s, "\t\tobj.{} = {}", go_field, parse_expr_structs("raw", &t, "sep", enum_names, structs, json_structs)).unwrap();
                 writeln!(s, "\t}}").unwrap();
             }
             None => {
@@ -644,7 +757,7 @@ mod tests {
             field("stack_max", "堆叠上限", "int"),
             field("items", "", "List<@Item>"),
         ]);
-        let out = gen_table_tpl(&t, "config", "item", &HashSet::new(), false);
+        let out = gen_table_tpl(&t, "config", "item", &HashSet::new(), &HashSet::new(), &HashSet::new(), false);
         assert!(out.contains("StackMax int32 // 堆叠上限"), "got:\n{}", out);
         assert!(out.contains("Items []int32 // List<@Item>"), "got:\n{}", out);
         // 查表 key 用 .tbl 源名，不是 camelCase（数据文件同规则，@01.8.1）

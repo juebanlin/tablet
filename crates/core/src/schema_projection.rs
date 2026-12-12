@@ -35,6 +35,7 @@ pub fn schema_from_project(groups: &[Group], with_preset: bool) -> TblSchema {
                 preset,
                 display: table.display_field.clone(),
                 rules: table.rules.clone(),
+                struct_encoding: Default::default(),
             });
         }
         for constant in &group.constants {
@@ -63,6 +64,7 @@ pub fn schema_from_project(groups: &[Group], with_preset: bool) -> TblSchema {
                 preset,
                 display: None,
                 rules: Vec::new(),
+                struct_encoding: Default::default(),
             });
         }
         for enum_def in &group.enums {
@@ -84,6 +86,27 @@ pub fn schema_from_project(groups: &[Group], with_preset: bool) -> TblSchema {
                 preset,
                 display: enum_def.display_field.clone(),
                 rules: enum_def.rules.clone(),
+                struct_encoding: Default::default(),
+            });
+        }
+        for def in &group.structs {
+            if def.deleted { continue; }
+            let fields = def.fields.iter().map(|f| SchemaField {
+                name: f.name.clone(),
+                tbl_type: f.tbl_type.clone(),
+                export: String::new(),
+                desc: f.desc.clone(),
+            }).collect();
+            sections.push(SchemaSection {
+                group: group.name.clone(),
+                name: def.name.clone(),
+                mode: SchemaMode::Struct,
+                storage: group.storage,
+                fields,
+                preset: Vec::new(),
+                display: None,
+                rules: Vec::new(),
+                struct_encoding: def.encoding,
             });
         }
     }
@@ -140,6 +163,7 @@ pub fn apply_schema_to_project(
                     tables: Vec::new(),
                     constants: Vec::new(),
                     enums: Vec::new(),
+                    structs: Vec::new(),
                     is_new: true,
                     storage: sec.storage,
                     book_stamp: None,
@@ -291,6 +315,34 @@ pub fn apply_schema_to_project(
                     added += 1;
                 }
             }
+            SchemaMode::Struct => {
+                let fields: Vec<StructField> = sec.fields.iter().map(|f| StructField {
+                    name: f.name.clone(),
+                    desc: f.desc.clone(),
+                    tbl_type: f.tbl_type.clone(),
+                }).collect();
+                if let Some(def) = group.structs.iter_mut().find(|s| s.name == sec.name) {
+                    def.fields = fields;
+                    def.encoding = sec.struct_encoding;
+                    def.dirty = true;
+                    overwritten += 1;
+                } else {
+                    let path = node_path(group, &sec.name);
+                    group.structs.push(StructDef {
+                        name: sec.name.clone(),
+                        original_name: sec.name.clone(),
+                        path,
+                        encoding: sec.struct_encoding,
+                        original_encoding: sec.struct_encoding,
+                        fields: fields.clone(),
+                        original_fields: fields,
+                        dirty: true,
+                        deleted: false,
+                        saved: false,
+                    });
+                    added += 1;
+                }
+            }
         }
     }
 
@@ -317,6 +369,7 @@ pub fn apply_display_to_groups(groups: &mut [Group], schema: &TblSchema) {
                 }
             }
             SchemaMode::Constant => {}
+            SchemaMode::Struct => {}
         }
     }
 }
@@ -333,6 +386,7 @@ pub fn apply_rules_to_groups(groups: &mut [Group], schema: &TblSchema) {
             }
             // 常量不支持规则（@01.8.8）：schema 里写了也在解析阶段报错。
             SchemaMode::Constant => {}
+            SchemaMode::Struct => {}
             SchemaMode::Enum => {
                 if let Some(e) = group.enums.iter_mut().find(|e| e.name == sec.name) {
                     e.rules = sec.rules.clone();

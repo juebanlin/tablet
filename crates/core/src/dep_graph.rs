@@ -509,6 +509,7 @@ mod tests {
                     rules: Vec::new(),
                     original_rules: Vec::new(),
                 }],
+                structs: Vec::new(),
                 is_new: false,
                 storage: GroupStorage::Tbl,
                 book_stamp: None,

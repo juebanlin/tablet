@@ -174,6 +174,7 @@ mod tests {
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
                 SchemaSection {
                     group: "hero".to_string(),
@@ -189,6 +190,7 @@ mod tests {
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
                 SchemaSection {
                     group: "global".to_string(),
@@ -207,6 +209,7 @@ mod tests {
 
                     rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+                    struct_encoding: Default::default(),
                 },
             ],
         }
@@ -319,6 +322,7 @@ mod tests {
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         instantiate_template(&schema, &target).expect("instantiate");
         let txt = std::fs::read_to_string(target.join("config/hero/HeroBase.tbl")).expect("read tbl");
@@ -348,6 +352,7 @@ mod tests {
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         instantiate_template(&schema, &target).expect("instantiate");
         let txt = std::fs::read_to_string(target.join("config/hero/HeroType.tbl")).expect("read");
@@ -372,6 +377,7 @@ mod tests {
 
             rules: Vec::new(),
                 storage: crate::model::GroupStorage::default(),
+            struct_encoding: Default::default(),
         });
         instantiate_template(&schema, &target).expect("instantiate");
         let txt = std::fs::read_to_string(target.join("config/g/C.tbl")).expect("read");
@@ -412,6 +418,7 @@ mod xlsx_template_tests {
                 preset: vec![vec!["1".into(), "主城".into()]],
                 display: None,
                 rules: Vec::new(),
+                struct_encoding: Default::default(),
             }],
         };
         schema.meta.id = "xlsx_tpl".into();

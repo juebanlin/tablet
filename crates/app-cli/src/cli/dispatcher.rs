@@ -397,6 +397,12 @@ fn run(cli: Cli) -> Result<i32> {
                     println!("已添加 Enum: {}/{}（{} 个条目）", group, name, entries.len());
                     Ok(0)
                 }
+                SchemaAction::AddStruct { group, name, encoding, fields } => {
+                    crate::actions::schema::run_schema_add_struct(
+                        &mut engine, group, name, encoding, fields)?;
+                    println!("已添加 Struct: {}/{}（{} 个字段）", group, name, fields.len());
+                    Ok(0)
+                }
                 SchemaAction::RenameGroup { old, new } => {
                     crate::actions::schema::run_schema_rename_group(&mut engine, old, new)?;
                     println!("已重命名 Group: {} → {}", old, new);

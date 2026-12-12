@@ -2,6 +2,7 @@
 //!
 //! 这里只放结构和纯值校验，不放任何文件格式的解析 / 版本 / 策略。
 
+use crate::model::StructEncoding;
 use crate::rules::Rule;
 use crate::types::SeparatorsSection;
 
@@ -45,7 +46,7 @@ pub struct SchemaMetadata {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TblSchema {
     pub meta: SchemaMetadata,
-    /// 分隔符配置（25 个叶子键，对齐 `SeparatorsSection`）。
+    /// 分隔符配置（26 个叶子键，对齐 `SeparatorsSection`）。
     /// 缺省 = `SeparatorsSection::default()`；schema 中 `# @sep` 行覆写。
     /// 加载链路把它复制到 `ProjectConfig.separators`（`merge_config` 时以 schema 为准），
     /// 作为运行时唯一来源。
@@ -61,7 +62,8 @@ pub struct SchemaSection {
     /// 该组的数据后端。默认 Tbl；manifest / 模板 section 末尾写 `xlsx` 时为 Xlsx。
     /// 同一组的所有 section 必须一致（解析阶段校验）。
     pub storage: GroupStorage,
-    /// Table 段：列声明；Constant / Enum 段：永远空（entries 在项目 .tbl 里，preset 例外）。
+    /// Table / Struct 段：列 / 字段声明；Constant / Enum 段：永远空
+    /// （entries 在项目 .tbl 里，preset 例外）。
     pub fields: Vec<SchemaField>,
     /// 可选预设数据（与 .tbl `---` 之后行同形态）：
     /// - Table：每行 = 一条 record（按列序）
@@ -75,6 +77,8 @@ pub struct SchemaSection {
     /// 节点级校验规则（@01.10.7）：段内 `# @rule: <列> = <表达式> [级别]`。
     /// **行序即优先级**；apply_rules_to_groups 会回填到节点（含 original 快照）。
     pub rules: Vec<Rule>,
+    /// Struct 段的编码方式；非 Struct 段无意义，保持默认 Flat。
+    pub struct_encoding: StructEncoding,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -83,6 +87,7 @@ pub enum SchemaMode {
     Table,
     Constant,
     Enum,
+    Struct,
 }
 
 #[derive(Debug, Clone, PartialEq)]

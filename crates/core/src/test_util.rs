@@ -103,7 +103,25 @@ fn generate_tbl_content(sec: &SchemaSection, opts: &TestGenOptions) -> String {
         SchemaMode::Table => generate_table_tbl(sec, opts),
         SchemaMode::Constant => generate_const_tbl(sec),
         SchemaMode::Enum => generate_enum_tbl(sec),
+        SchemaMode::Struct => generate_struct_tbl(sec),
     }
+}
+
+fn generate_struct_tbl(sec: &SchemaSection) -> String {
+    let mut s = String::new();
+    writeln!(s, "#!tbl v3").unwrap();
+    writeln!(s, "#mode struct").unwrap();
+    writeln!(s, "#encoding {}", sec.struct_encoding.as_str()).unwrap();
+    writeln!(s, "---").unwrap();
+    for f in &sec.fields {
+        writeln!(s).unwrap();
+        writeln!(s, "@field {}", f.name).unwrap();
+        if !f.desc.is_empty() {
+            writeln!(s, "  desc:{}", crate::tbl_str::encode_v3(&f.desc)).unwrap();
+        }
+        writeln!(s, "  type:{}", f.tbl_type).unwrap();
+    }
+    s
 }
 
 fn generate_enum_tbl(sec: &SchemaSection) -> String {
@@ -413,6 +431,7 @@ fn build_test_main(schema: &TblSchema, pkg: &str, format: &str, lombok: bool) ->
                     writeln!(s, "        System.out.println(\"(no server fields)\");").unwrap();
                 }
             }
+            SchemaMode::Struct => {}
             SchemaMode::Enum => {
                 // 枚举打印：列出所有条目 (id, name, desc)
                 writeln!(s, "        for ({} v : {}.values()) {{", cls, cls).unwrap();
@@ -522,6 +541,7 @@ fn build_test_main_go(schema: &TblSchema, pkg: &str, import_path: &str, format: 
                 }
                 writeln!(s, "\t}}").unwrap();
             }
+            SchemaMode::Struct => {}
             SchemaMode::Enum => {
                 // sec.fields: tbl_type 借位存 id, name 存条目名
                 writeln!(s, "\t{{").unwrap();

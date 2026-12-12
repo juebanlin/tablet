@@ -5,6 +5,14 @@ use crate::types::*;
 use super::{EmptyStrategy, LineEnding, parse_base_value};
 use super::sep_meta::{collect_used_sep_keys_constant, collect_used_sep_keys_table};
 
+fn is_struct_column(tbl_type: &TblType, structs: &std::collections::HashSet<String>) -> bool {
+    match tbl_type.paradigm {
+        Paradigm::Ref => tbl_type.ref_name.as_deref().is_some_and(|n| structs.contains(n)),
+        Paradigm::List => matches!(tbl_type.params.first(), Some(TypeParam::Ref(n)) if structs.contains(n)),
+        _ => false,
+    }
+}
+
 fn value_to_json(raw: &str, tbl_type: &TblType) -> Value {
     match tbl_type.paradigm {
         Paradigm::Base => match &tbl_type.params[0] {
@@ -37,6 +45,14 @@ fn build_sep_meta(sep: &SeparatorsSection, used_keys: &std::collections::BTreeSe
 }
 
 pub fn export_table(table: &Table, strategy: &EmptyStrategy) -> Value {
+    export_table_with_structs(table, strategy, &std::collections::HashSet::new())
+}
+
+pub fn export_table_with_structs(
+    table: &Table,
+    strategy: &EmptyStrategy,
+    structs: &std::collections::HashSet<String>,
+) -> Value {
     let fields = &table.schema.fields;
     let export_cols: Vec<(usize, &FieldDef)> = fields.iter().enumerate()
         .filter(|(_, f)| !f.is_aux() && is_exported(&f.export))
@@ -57,7 +73,12 @@ pub fn export_table(table: &Table, strategy: &EmptyStrategy) -> Value {
                     EmptyStrategy::Empty => { obj.insert(key, Value::from("")); }
                 }
             } else if let Some(t) = &tbl_type {
-                obj.insert(key, value_to_json(raw, t));
+                // Struct 列（及列表）先保持原始文本；代码生成阶段再解析。
+                if is_struct_column(t, structs) {
+                    obj.insert(key, Value::from(raw));
+                } else {
+                    obj.insert(key, value_to_json(raw, t));
+                }
             } else {
                 obj.insert(key, Value::from(raw));
             }
@@ -69,6 +90,14 @@ pub fn export_table(table: &Table, strategy: &EmptyStrategy) -> Value {
 }
 
 pub fn export_constant(constant: &Constant, strategy: &EmptyStrategy) -> Value {
+    export_constant_with_structs(constant, strategy, &std::collections::HashSet::new())
+}
+
+pub fn export_constant_with_structs(
+    constant: &Constant,
+    strategy: &EmptyStrategy,
+    structs: &std::collections::HashSet<String>,
+) -> Value {
     let mut obj = Map::new();
     for entry in &constant.entries {
         if !is_exported(&entry.export) { continue; }
@@ -84,7 +113,11 @@ pub fn export_constant(constant: &Constant, strategy: &EmptyStrategy) -> Value {
                 EmptyStrategy::Empty => { obj.insert(key, Value::from("")); }
             }
         } else if let Some(t) = &tbl_type {
-            obj.insert(key, value_to_json(&entry.value, t));
+            if is_struct_column(t, structs) {
+                obj.insert(key, Value::from(entry.value.as_str()));
+            } else {
+                obj.insert(key, value_to_json(&entry.value, t));
+            }
         } else {
             obj.insert(key, Value::from(entry.value.as_str()));
         }
@@ -152,6 +185,16 @@ mod tests {
     }
 }
 
+fn struct_names(project: &Project) -> std::collections::HashSet<String> {
+    project
+        .groups
+        .iter()
+        .flat_map(|g| g.structs.iter())
+        .filter(|s| !s.deleted)
+        .map(|s| s.name.clone())
+        .collect()
+}
+
 pub fn export_all_json(project: &Project) -> Result<super::ExportResult> {
     super::check_project_node_name_collisions(project)?;
     let export_cfg = &project.config.export;
@@ -174,13 +217,14 @@ pub fn export_all_json(project: &Project) -> Result<super::ExportResult> {
     let opts = super::ExportOptions { line_ending, encoding };
 
     let sep = &project.schema.separators;
+    let structs = struct_names(project);
     let output_dir = project.export_root().join(data_output).join("json");
     let mut collected = Vec::new();
 
     for group in &project.groups {
         for table in &group.tables {
             if table.deleted { continue; }
-            let data = export_table(table, &strategy);
+            let data = export_table_with_structs(table, &strategy, &structs);
             let used = collect_used_sep_keys_table(table);
             let mut wrapper = Map::new();
             if let Some(meta) = build_sep_meta(sep, &used) {
@@ -194,7 +238,7 @@ pub fn export_all_json(project: &Project) -> Result<super::ExportResult> {
 
         for constant in &group.constants {
             if constant.deleted { continue; }
-            let data = export_constant(constant, &strategy);
+            let data = export_constant_with_structs(constant, &strategy, &structs);
             let used = collect_used_sep_keys_constant(constant);
             let mut wrapper = Map::new();
             if let Some(meta) = build_sep_meta(sep, &used) {
@@ -232,6 +276,7 @@ pub fn export_json_filtered(project: &Project, filter: &super::DataFilter) -> Re
     let opts = super::ExportOptions { line_ending, encoding };
 
     let sep = &project.schema.separators;
+    let structs = struct_names(project);
     let output_dir = project.export_root().join(data_output).join("json");
     let mut collected = Vec::new();
 
@@ -240,7 +285,7 @@ pub fn export_json_filtered(project: &Project, filter: &super::DataFilter) -> Re
         for table in &group.tables {
             if table.deleted { continue; }
             if !filter.matches_node(&table.name) { continue; }
-            let data = export_table(table, &strategy);
+            let data = export_table_with_structs(table, &strategy, &structs);
             let used = collect_used_sep_keys_table(table);
             let mut wrapper = Map::new();
             if let Some(meta) = build_sep_meta(sep, &used) {
@@ -255,7 +300,7 @@ pub fn export_json_filtered(project: &Project, filter: &super::DataFilter) -> Re
         for constant in &group.constants {
             if constant.deleted { continue; }
             if !filter.matches_node(&constant.name) { continue; }
-            let data = export_constant(constant, &strategy);
+            let data = export_constant_with_structs(constant, &strategy, &structs);
             let used = collect_used_sep_keys_constant(constant);
             let mut wrapper = Map::new();
             if let Some(meta) = build_sep_meta(sep, &used) {

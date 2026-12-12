@@ -117,6 +117,35 @@ pub fn xlsx_to_tbl(schema: &TblSchema, xlsx_path: &Path, output_dir: &Path) -> R
                 };
                 std::fs::write(&out_path, crate::tbl::serialize_constant(&constant))?;
             }
+            SchemaMode::Struct => {
+                let (_, max_row) = ws.highest_column_and_row();
+                let mut fields = Vec::new();
+                for r in 3..=max_row {
+                    let name = ws.value((1, r)).trim().to_string();
+                    if name.is_empty() { continue; }
+                    fields.push(crate::model::StructField {
+                        name,
+                        tbl_type: ws.value((2, r)).trim().to_string(),
+                        desc: ws.value((3, r)),
+                    });
+                }
+                if fields.is_empty() {
+                    anyhow::bail!("sheet {} 没有 Struct 字段行", actual);
+                }
+                let def = crate::model::StructDef {
+                    name: sec.name.clone(),
+                    original_name: sec.name.clone(),
+                    path: out_path.clone(),
+                    encoding: sec.struct_encoding,
+                    original_encoding: sec.struct_encoding,
+                    original_fields: fields.clone(),
+                    fields,
+                    dirty: false,
+                    deleted: false,
+                    saved: false,
+                };
+                std::fs::write(&out_path, crate::tbl::serialize_struct(&def))?;
+            }
             SchemaMode::Enum => {
                 let headers = ["id", "name", "desc"];
                 let mut cols = [0u32; 3];
@@ -199,6 +228,7 @@ mod tests {
                 preset: Vec::new(),
                 display: None,
                 rules: Vec::new(),
+                struct_encoding: Default::default(),
             }],
         };
         let out = dir.join("out");

@@ -51,7 +51,7 @@ max_level | int | 100 | cs | 等级上限
 ### `# @sep`
 
 格式 `# @sep <key> = <value>`（**等号**分隔，`Map.kv` 里本来就有冒号，所以不能用冒号）。
-只写与默认不同的项；未知 key 忽略。34 个 key：
+只写与默认不同的项；未知 key 忽略。37 个 key：
 
 ```text
 List  Set  Tuple2  Tuple3  Tuple4  Map.kv  Map.entry

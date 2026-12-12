@@ -397,6 +397,7 @@ pub fn parse_tbl(path: &Path) -> Result<TblFile> {
         .map_err(|e| anyhow::anyhow!("{}: {}", path.display(), e))?;
 
     let mut mode = String::new();
+    let mut encoding = String::new();
     let mut desc_line = String::new();
     let mut type_line = String::new();
     let mut export_line = String::new();
@@ -408,6 +409,7 @@ pub fn parse_tbl(path: &Path) -> Result<TblFile> {
         if in_data { data_lines.push(line); continue; }
         if line == "---" { in_data = true; continue; }
         if let Some(val) = line.strip_prefix("#mode ") { mode = val.trim().to_string(); }
+        else if let Some(val) = line.strip_prefix("#encoding ") { encoding = val.trim().to_string(); }
         else if let Some(val) = line.strip_prefix("#desc ") { desc_line = val.to_string(); }
         else if let Some(val) = line.strip_prefix("#type ") { type_line = val.to_string(); }
         else if let Some(val) = line.strip_prefix("#export ") { export_line = val.to_string(); }
@@ -419,6 +421,7 @@ pub fn parse_tbl(path: &Path) -> Result<TblFile> {
             .map(TblFile::Table),
         "constant" => parse_constant(path, &data_lines),
         "enum" => parse_enum(path, &data_lines),
+        "struct" => parse_struct(path, &data_lines, &encoding),
         _ => bail!("unknown mode: {}", mode),
     }
 }
@@ -428,6 +431,65 @@ pub fn serialize_table(table: &Table) -> String {
 }
 
 // ===== Constant & enum (v2 only) =====
+
+fn parse_struct(path: &Path, data_lines: &[&str], encoding_raw: &str) -> Result<TblFile> {
+    let Some(encoding) = StructEncoding::parse(encoding_raw) else {
+        bail!(
+            "{}: #encoding 只接受 flat / json，收到 {:?}",
+            path.display(), encoding_raw
+        );
+    };
+    let mut fields: Vec<StructField> = Vec::new();
+    let mut cur: Option<StructField> = None;
+
+    for line in data_lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+        if let Some(fname) = trimmed.strip_prefix("@field ") {
+            if let Some(f) = cur.take() { fields.push(f); }
+            let name = fname.trim();
+            if name.is_empty() {
+                bail!("{}: @field 缺少字段名", path.display());
+            }
+            cur = Some(StructField { name: name.to_string(), desc: String::new(), tbl_type: String::new() });
+            continue;
+        }
+        if trimmed.starts_with("@aux ") || trimmed.starts_with('[') {
+            bail!(
+                "{}: Struct 文件不允许 @aux / 数据块，只允许 @field 字段定义",
+                path.display()
+            );
+        }
+        let unindented = line.strip_prefix(INDENT).unwrap_or(line);
+        if let Some((key, value)) = unindented.split_once(':') {
+            let Some(f) = cur.as_mut() else {
+                bail!("{}: Struct 属性必须写在 @field 块内: {}", path.display(), trimmed);
+            };
+            match key.trim() {
+                "desc" => f.desc = decode(value.trim(), "txt"),
+                "type" => f.tbl_type = value.trim().to_string(),
+                other => bail!(
+                    "{}: Struct 字段 {} 有未知属性 {:?}（只认 desc / type）",
+                    path.display(), f.name, other
+                ),
+            }
+            continue;
+        }
+        bail!("{}: Struct 文件出现无法识别的内容: {}", path.display(), trimmed);
+    }
+    if let Some(f) = cur.take() { fields.push(f); }
+    if fields.is_empty() {
+        bail!("{}: Struct 至少需要一个 @field", path.display());
+    }
+
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    Ok(TblFile::Struct(StructDef {
+        original_name: name.clone(), name, path: path.to_path_buf(),
+        encoding, original_encoding: encoding,
+        original_fields: fields.clone(), fields,
+        dirty: false, deleted: false, saved: true,
+    }))
+}
 
 fn parse_constant(path: &Path, data_lines: &[&str]) -> Result<TblFile> {
     let mut entries = Vec::new();
@@ -480,10 +542,12 @@ fn parse_enum(path: &Path, data_lines: &[&str]) -> Result<TblFile> {
     }))
 }
 
+#[derive(Debug)]
 pub enum TblFile {
     Table(Table),
     Constant(Constant),
     Enum(EnumDef),
+    Struct(StructDef),
 }
 
 pub fn serialize_constant(constant: &Constant) -> String {
@@ -497,6 +561,23 @@ pub fn serialize_constant(constant: &Constant) -> String {
             encode(&e.value, &e.tbl_type), e.export.to_tbl(),
             encode(&e.desc, "txt"),
         ));
+    }
+    s
+}
+
+pub fn serialize_struct(def: &StructDef) -> String {
+    let mut s = String::new();
+    s.push_str("#!tbl v3\n");
+    s.push_str("#mode struct\n");
+    s.push_str(&format!("#encoding {}\n", def.encoding.as_str()));
+    s.push_str("---\n");
+    for f in &def.fields {
+        s.push('\n');
+        s.push_str(&format!("@field {}\n", f.name));
+        if !f.desc.is_empty() {
+            s.push_str(&format!("  desc:{}\n", encode_v3(&f.desc)));
+        }
+        s.push_str(&format!("  type:{}\n", f.tbl_type));
     }
     s
 }
@@ -560,6 +641,51 @@ mod tests {
             let _ = std::fs::remove_file(&p);
             assert_eq!(back.schema.fields[1].desc, desc, "desc 往返失真:\n{}", txt);
         }
+    }
+
+    #[test]
+    fn v3_struct_flat_round_trip() {
+        let text = r#"#!tbl v3
+#mode struct
+#encoding flat
+---
+@field kind_type
+  desc:奖励类型
+  type:@HeroBase
+@field count
+  desc:数量
+  type:int
+"#;
+        let path = tmp("struct");
+        std::fs::write(&path, text).unwrap();
+        let parsed = parse_tbl(&path).unwrap();
+        let def = match parsed { TblFile::Struct(st) => st, _ => panic!("应为 Struct") };
+        assert!(def.name.starts_with("tbl_rt_struct_"), "{}", def.name);
+        assert_eq!(def.encoding, crate::model::StructEncoding::Flat);
+        assert_eq!(def.fields.len(), 2);
+        assert_eq!(def.fields[0].name, "kind_type");
+        assert_eq!(def.fields[0].tbl_type, "@HeroBase");
+        let out = serialize_struct(&def);
+        let path2 = tmp("struct2");
+        std::fs::write(&path2, &out).unwrap();
+        let back = match parse_tbl(&path2).unwrap() { TblFile::Struct(st) => st, _ => panic!() };
+        assert_eq!(back.fields, def.fields);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&path2);
+    }
+
+    #[test]
+    fn struct_rejects_bad_encoding_and_data_blocks() {
+        let bad = "#!tbl v3\n#mode struct\n#encoding yaml\n---\n@field a\n  type:int\n";
+        let path = tmp("struct_bad");
+        std::fs::write(&path, bad).unwrap();
+        let err = parse_tbl(&path).unwrap_err();
+        assert!(format!("{err}").contains("#encoding"));
+        let data = "#!tbl v3\n#mode struct\n#encoding flat\n---\n[1]\n";
+        std::fs::write(&path, data).unwrap();
+        let err = parse_tbl(&path).unwrap_err();
+        assert!(format!("{err}").contains("数据块"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

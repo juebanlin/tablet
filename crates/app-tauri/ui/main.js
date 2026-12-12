@@ -253,13 +253,13 @@ function applySnapshot(s) {
   $("grid-subtitle").textContent = g ? g.subtitle : "";
   $("grid-empty").hidden = !!g;
   $("grid-scroll").hidden = !g;
-  $("btn-rules").disabled = !g || g.mode === "constant" || !!lockedGroup;
+  $("btn-rules").disabled = !g || g.mode === "constant" || g.mode === "struct" || !!lockedGroup;
   $("btn-univer").disabled = !g;
   $("btn-univer").title = lockedGroup
     ? "该组已在 Univer 窗口中打开（点击聚焦窗口）"
     : "用内置 Univer 打开当前组（一个组一个窗口，可多开）";
   $("btn-revert").disabled = !st.can_revert || !!lockedGroup;
-  $("show-ref-name").disabled = !g || g.mode === "enum" || !!lockedGroup;
+  $("show-ref-name").disabled = !g || g.mode === "enum" || g.mode === "struct" || !!lockedGroup;
   $("display-field").disabled = !g || !!lockedGroup || !(g.display_options || []).length;
 
   const showRef = $("show-ref-name");
@@ -1306,6 +1306,7 @@ function groupMenu(t) {
         { label: "Table（v2）", disabled: locked, action: () => newNode(t.project, t.group, "table", "v2") },
         { label: "Constant", disabled: locked, action: () => newNode(t.project, t.group, "constant") },
         { label: "Enum", disabled: locked, action: () => newNode(t.project, t.group, "enum") },
+        { label: "Struct", disabled: locked, action: () => newStruct(t.project, t.group) },
       ],
     },
     {
@@ -1398,8 +1399,12 @@ function nodeMenu(t) {
   const st = status();
   const locked = groupLocked(t.project, t.group);
   const items = [];
-  if (t.kind !== "constant") {
+  if (t.kind !== "constant" && t.kind !== "struct") {
     items.push({ label: "校验规则…", disabled: locked, action: () => openRulesEditor() });
+    items.push({ sep: true });
+  }
+  if (t.kind === "struct") {
+    items.push({ label: "编辑字段", disabled: locked, action: () => selectTree("struct", t.project, t.group, t.name) });
     items.push({ sep: true });
   }
   items.push({
@@ -1504,6 +1509,137 @@ async function deleteProject(project) {
   toast("项目已删除", "ok");
 }
 
+async function newStruct(project, group) {
+  const r = await openModal({
+    title: "新建 Struct",
+    placeholder: "PascalCase 名称，例如 RewardEntry",
+    validate: (v) => invoke("validate_name", { project, group, kind: "struct", name: v, oldName: null }),
+  });
+  if (!r || !r.value) return;
+  await runOp("new_node", { project, group, kind: "struct", name: r.value, fmt: null });
+  state.expandedProjects.add(project);
+  state.expandedGroups.add(`${project}|${group}`);
+  selectTree("struct", project, group, r.value);
+}
+
+let seState = null;
+
+function seRender() {
+  if (!seState) return;
+  const box = $("se-fields");
+  box.innerHTML = seState.fields
+    .map(
+      (f, i) => `<div class="se-row" data-se-row="${i}">
+        <input class="input" data-se-prop="name" value="${escapeHtml(f.name)}" placeholder="字段名，如 count" />
+        <input class="input" data-se-prop="tbl_type" value="${escapeHtml(f.tbl_type)}" placeholder="类型，如 int / @Hero" />
+        <input class="input" data-se-prop="desc" value="${escapeHtml(f.desc)}" placeholder="说明" />
+        <button class="btn se-del" data-se-del="${i}" title="删除字段">×</button>
+      </div>`,
+    )
+    .join("");
+  $("se-encoding").value = seState.encoding;
+  $("se-error").hidden = true;
+  $("se-error").textContent = "";
+}
+
+async function openStructEditor(project, group, name, isNew = false) {
+  let info;
+  try {
+    info = await invoke("struct_info", { project, group, name });
+  } catch (e) {
+    toast(String(e), "error");
+    return;
+  }
+  seState = {
+    project,
+    group,
+    name,
+    isNew,
+    encoding: info.encoding || "flat",
+    fields: (info.fields || []).map((f) => ({ name: f.name, tbl_type: f.tbl_type, desc: f.desc })),
+  };
+  $("se-title").textContent = `${isNew ? "新建" : "编辑"} Struct：${group}/${name}`;
+  if (seState.fields.length === 0) seState.fields.push({ name: "", tbl_type: "int", desc: "" });
+  seRender();
+  $("struct-editor").hidden = false;
+  $("se-fields").querySelector("input")?.focus();
+}
+
+function closeStructEditor() {
+  $("struct-editor").hidden = true;
+  const st = seState;
+  seState = null;
+  return st;
+}
+
+async function saveStructEditor() {
+  if (!seState) return;
+  const fields = seState.fields
+    .map((f) => ({ name: f.name.trim(), tbl_type: f.tbl_type.trim(), desc: f.desc }))
+    .filter((f) => f.name || f.tbl_type);
+  const err = (msg) => {
+    $("se-error").textContent = msg;
+    $("se-error").hidden = false;
+  };
+  if (fields.length === 0) return err("至少需要一个字段");
+  const names = new Set();
+  for (const f of fields) {
+    if (!f.name || !f.tbl_type) return err("字段名和类型不能为空");
+    if (names.has(f.name.toLowerCase())) return err(`字段名重复：${f.name}`);
+    names.add(f.name.toLowerCase());
+  }
+  try {
+    const snap = await invoke("set_struct", {
+      project: seState.project,
+      group: seState.group,
+      name: seState.name,
+      encoding: seState.encoding,
+      fields,
+    });
+    applySnapshot(snap);
+  } catch (e) {
+    return err(String(e));
+  }
+  closeStructEditor();
+  toast("Struct 字段已更新（记得保存工作区）", "ok");
+}
+
+async function cancelStructEditor() {
+  const st = closeStructEditor();
+  if (st?.isNew) {
+    // 新建时取消：把刚建出来的空 Struct 删掉，避免留下无法保存的空节点。
+    await runOp("delete_node", { project: st.project, group: st.group, name: st.name });
+  }
+}
+
+function initStructEditor() {
+  $("se-add").addEventListener("click", () => {
+    if (!seState) return;
+    seState.fields.push({ name: "", tbl_type: "int", desc: "" });
+    seRender();
+    $("se-fields").lastElementChild?.querySelector("input")?.focus();
+  });
+  $("se-cancel").addEventListener("click", () => cancelStructEditor());
+  $("se-ok").addEventListener("click", () => saveStructEditor());
+  $("se-encoding").addEventListener("change", (e) => {
+    if (seState) seState.encoding = e.target.value;
+  });
+  $("se-fields").addEventListener("input", (e) => {
+    if (!seState) return;
+    const row = e.target.closest("[data-se-row]");
+    const prop = e.target.dataset.seProp;
+    if (!row || !prop) return;
+    seState.fields[Number(row.dataset.seRow)][prop] = e.target.value;
+  });
+  $("se-fields").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-se-del]");
+    if (!btn || !seState) return;
+    seState.fields.splice(Number(btn.dataset.seDel), 1);
+    if (seState.fields.length === 0) seState.fields.push({ name: "", tbl_type: "int", desc: "" });
+    seRender();
+  });
+}
+
 async function newNode(project, group, kind, fmt) {
   const label =
     kind === "table"
@@ -1574,7 +1710,7 @@ async function deleteGroup(project, group) {
 
 async function deleteNode(t) {
   const ok = await openModal({
-    title: `删除 ${t.kind === "table" ? "Table" : t.kind === "constant" ? "Constant" : "Enum"}`,
+    title: `删除 ${t.kind === "table" ? "Table" : t.kind === "constant" ? "Constant" : t.kind === "struct" ? "Struct" : "Enum"}`,
     message: `确定删除 ${t.group}/${t.name}？保存后才真正落盘。`,
     input: false,
   });
@@ -2348,8 +2484,8 @@ function renderTsRefList() {
         (r) =>
           `<div class="ts-ref-item${r.name === s.refName ? " active" : ""}" data-tsref="${escapeHtml(
             r.name,
-          )}"><span>${r.is_table ? "📊" : "🔢"}</span><span>${escapeHtml(r.name)}</span>
-          <span class="meta">${r.is_table ? "table" : "enum"}</span></div>`,
+          )}"><span>${r.is_struct ? "🧩" : r.is_table ? "📊" : "🔢"}</span><span>${escapeHtml(r.name)}</span>
+          <span class="meta">${r.is_struct ? "struct" : r.is_table ? "table" : "enum"}</span></div>`,
       )
       .join("") || `<div class="ts-ref-item">（无匹配）</div>`;
 }
@@ -3460,7 +3596,7 @@ function renderRules() {
   const p = rulesState.payload;
   if (!p) return;
   $("rules-title").textContent = `校验规则 — ${p.group} / ${p.name}${
-    p.mode === "table" ? " (Table)" : p.mode === "enum" ? " (Enum)" : ""
+    p.mode === "table" ? " (Table)" : p.mode === "enum" ? " (Enum)" : p.mode === "struct" ? " (Struct)" : ""
   }`;
   document.querySelectorAll("#rules-scope .scope-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.scope === rulesState.scope);
@@ -6246,6 +6382,7 @@ function boot() {
   initFormulaBar();
   initSplitters();
   initModals();
+  initStructEditor();
   initTypeSelector();
   initPasteGroupDialog();
   initProjectDialogs();

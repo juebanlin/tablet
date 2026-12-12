@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn sepkey_all_count() {
-        assert_eq!(SepKey::ALL.len(), 34);
+        assert_eq!(SepKey::ALL.len(), 37);
     }
 
     #[test]
@@ -83,6 +83,10 @@ mod tests {
                 covered.insert(*k);
             }
         }
+        // @Struct 不是 Paradigm；它的字段分隔符由 Struct 类型解析器直接使用。
+        covered.insert(SepKey::StructField);
+        covered.insert(SepKey::ListStructList);
+        covered.insert(SepKey::ListStructField);
         let all: BTreeSet<SepKey> = SepKey::ALL.iter().copied().collect();
         assert_eq!(covered, all, "some sep keys are never used by any paradigm");
     }

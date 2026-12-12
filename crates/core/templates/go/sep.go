@@ -5,6 +5,9 @@ package {{PACKAGE}}
 type SepConfig struct {
 	List string
 	Set  string
+	StructField     string
+	ListStructList  string
+	ListStructField string
 
 	Tuple2 string
 	Tuple3 string
@@ -51,6 +54,9 @@ type SepConfig struct {
 func (s *SepConfig) fillDefaults() {
 	defaultStr(&s.List, ";")
 	defaultStr(&s.Set, ";")
+	defaultStr(&s.StructField, ",")
+	defaultStr(&s.ListStructList, ";")
+	defaultStr(&s.ListStructField, ",")
 	defaultStr(&s.Tuple2, ",")
 	defaultStr(&s.Tuple3, ",")
 	defaultStr(&s.Tuple4, ",")
@@ -96,6 +102,9 @@ func sepFromJSONMap(m map[string]string) SepConfig {
 	cfg := SepConfig{
 		List:            m["list"],
 		Set:             m["set"],
+		StructField:     m["struct_field"],
+		ListStructList:  m["list_struct_list"],
+		ListStructField: m["list_struct_field"],
 		Tuple2:          m["tuple2"],
 		Tuple3:          m["tuple3"],
 		Tuple4:          m["tuple4"],
@@ -138,6 +147,9 @@ func sepFromXMLAttrs(attrs map[string]string) SepConfig {
 	cfg := SepConfig{
 		List:     attrs["sep_list"],
 		Set:      attrs["sep_set"],
+		StructField:     attrs["sep_struct_field"],
+		ListStructList:  attrs["sep_list_struct_list"],
+		ListStructField: attrs["sep_list_struct_field"],
 		Tuple2:   attrs["sep_tuple2"],
 		Tuple3:   attrs["sep_tuple3"],
 		Tuple4:   attrs["sep_tuple4"],

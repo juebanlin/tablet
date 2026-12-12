@@ -37,6 +37,9 @@ namespace {{NAMESPACE}}
     {
         public string List = ";";
         public string Set = ";";
+        public string StructField = ",";
+        public string ListStructList = ";";
+        public string ListStructField = ",";
         public string Tuple2 = ",";
         public string Tuple3 = ",";
         public string Tuple4 = ",";
@@ -185,6 +188,147 @@ namespace {{NAMESPACE}}
             var p = SplitN(raw, sep, 4);
             if (p.Count != 4) return default;
             return new Tuple4<TA, TB, TC, TD>(fa(p[0]), fb(p[1]), fc(p[2]), fd(p[3]));
+        }
+    }
+
+    /// <summary>不依赖 runtime 的最小 JSON 解析器，供 Struct 列使用。</summary>
+    public static class TblJson
+    {
+        public static Dictionary<string, object> ParseObject(string s)
+        {
+            int pos = 0;
+            var v = ParseValue(s ?? "", ref pos);
+            return v as Dictionary<string, object> ?? new Dictionary<string, object>();
+        }
+
+        public static List<object> ParseArray(string s)
+        {
+            int pos = 0;
+            var v = ParseValue(s ?? "", ref pos);
+            return v as List<object> ?? new List<object>();
+        }
+
+        public static List<T> ParseList<T>(string s, Func<object, T> f)
+        {
+            var list = new List<T>();
+            foreach (var item in ParseArray(s)) list.Add(f(item));
+            return list;
+        }
+
+        public static List<T> ParseList<T>(List<object> items, Func<object, T> f)
+        {
+            var list = new List<T>();
+            if (items != null) foreach (var item in items) list.Add(f(item));
+            return list;
+        }
+
+        static object ParseValue(string s, ref int pos)
+        {
+            Skip(s, ref pos);
+            if (pos >= s.Length) return null;
+            char c = s[pos];
+            if (c == '{') return ParseObj(s, ref pos);
+            if (c == '[') return ParseArr(s, ref pos);
+            if (c == '"') return ParseStr(s, ref pos);
+            if (c == 't') { pos += 4; return true; }
+            if (c == 'f') { pos += 5; return false; }
+            if (c == 'n') { pos += 4; return null; }
+            return ParseNum(s, ref pos);
+        }
+
+        static Dictionary<string, object> ParseObj(string s, ref int pos)
+        {
+            var map = new Dictionary<string, object>();
+            pos++;
+            Skip(s, ref pos);
+            if (pos < s.Length && s[pos] == '}') { pos++; return map; }
+            while (pos < s.Length)
+            {
+                Skip(s, ref pos);
+                string key = ParseStr(s, ref pos);
+                Skip(s, ref pos);
+                if (pos < s.Length && s[pos] == ':') pos++;
+                map[key] = ParseValue(s, ref pos);
+                Skip(s, ref pos);
+                if (pos < s.Length && s[pos] == '}') { pos++; break; }
+                if (pos < s.Length && s[pos] == ',') pos++;
+            }
+            return map;
+        }
+
+        static List<object> ParseArr(string s, ref int pos)
+        {
+            var list = new List<object>();
+            pos++;
+            Skip(s, ref pos);
+            if (pos < s.Length && s[pos] == ']') { pos++; return list; }
+            while (pos < s.Length)
+            {
+                list.Add(ParseValue(s, ref pos));
+                Skip(s, ref pos);
+                if (pos < s.Length && s[pos] == ']') { pos++; break; }
+                if (pos < s.Length && s[pos] == ',') pos++;
+            }
+            return list;
+        }
+
+        static string ParseStr(string s, ref int pos)
+        {
+            var sb = new System.Text.StringBuilder();
+            if (pos >= s.Length || s[pos] != '"') return "";
+            pos++;
+            while (pos < s.Length)
+            {
+                char c = s[pos++];
+                if (c == '"') break;
+                if (c == '\\' && pos < s.Length)
+                {
+                    char n = s[pos++];
+                    switch (n)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'u':
+                            if (pos + 4 <= s.Length)
+                            {
+                                sb.Append((char)Convert.ToInt32(s.Substring(pos, 4), 16));
+                                pos += 4;
+                            }
+                            break;
+                        default: sb.Append(n); break;
+                    }
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        static object ParseNum(string s, ref int pos)
+        {
+            int start = pos;
+            bool isFloat = false;
+            while (pos < s.Length)
+            {
+                char c = s[pos];
+                if (c == '.' || c == 'e' || c == 'E') isFloat = true;
+                if (c == ',' || c == '}' || c == ']' || char.IsWhiteSpace(c)) break;
+                pos++;
+            }
+            string num = s.Substring(start, pos - start);
+            if (isFloat) return double.Parse(num, CultureInfo.InvariantCulture);
+            if (long.TryParse(num, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)) return l;
+            return 0L;
+        }
+
+        static void Skip(string s, ref int pos)
+        {
+            while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++;
         }
     }
 

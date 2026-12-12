@@ -171,6 +171,13 @@ pub(crate) fn write_fresh_group(path: &Path, group: &Group) -> Result<()> {
         }
         n += 1;
     }
+    for st in &group.structs {
+        if st.deleted { continue; }
+        let ws = wb.add_worksheet();
+        ws.set_name(sanitize_sheet_name(&st.name))?;
+        write_struct(ws, st)?;
+        n += 1;
+    }
     if n == 0 {
         // xlsx 至少要有一个 sheet；运行时保存也用同一个占位名（ops::save_xlsx_group）。
         let ws = wb.add_worksheet();
@@ -283,6 +290,38 @@ pub fn write_enum(ws: &mut Worksheet, enum_def: &EnumDef) -> Result<()> {
     Ok(())
 }
 
+/// 把单个 Struct 写到 worksheet。
+///
+/// 布局：A1 `@struct`，B1 `flat`/`json`；第 2 行 `name | type | desc`；第 3 行起字段。
+pub fn write_struct(ws: &mut Worksheet, st: &crate::model::StructDef) -> Result<()> {
+    let header_fmt = header_format();
+    let body_fmt = body_format();
+    ws.write_string_with_format(0, 0, "@struct", &header_fmt)?;
+    ws.write_string_with_format(0, 1, st.encoding.as_str(), &header_fmt)?;
+    for (i, h) in ["name", "type", "desc"].iter().enumerate() {
+        ws.write_string_with_format(1, i as u16, *h, &header_fmt)?;
+    }
+    for (r, f) in st.fields.iter().enumerate() {
+        let row = (r + 2) as u32;
+        ws.write_string_with_format(row, 0, &f.name, &body_fmt)?;
+        ws.write_string_with_format(row, 1, &f.tbl_type, &body_fmt)?;
+        ws.write_string_with_format(row, 2, &f.desc, &body_fmt)?;
+    }
+    ws.set_freeze_panes(2, 0)?;
+    ws.protect_with_options(&sheet_protection());
+    ws.unprotect_range(2, 0, EXCEL_MAX_ROW, 2)?;
+    Ok(())
+}
+
+/// 单 Struct → 单 sheet xlsx 字节。
+pub fn export_struct_book(st: &crate::model::StructDef) -> Result<Vec<u8>> {
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name(sanitize_sheet_name(&st.name))?;
+    write_struct(ws, st)?;
+    Ok(wb.save_to_buffer()?)
+}
+
 /// 单 Table → 单 sheet xlsx 字节。
 pub fn export_table_book(table: &Table) -> Result<Vec<u8>> {
     let mut wb = Workbook::new();
@@ -336,6 +375,7 @@ pub fn export_group_book(group: &Group, include: Option<&[&str]>) -> Result<Vec<
         for t in &group.tables { existing.insert(t.name.as_str()); }
         for c in &group.constants { existing.insert(c.name.as_str()); }
         for e in &group.enums { existing.insert(e.name.as_str()); }
+        for st in &group.structs { existing.insert(st.name.as_str()); }
 
         let miss: Vec<&str> = set.iter().copied().filter(|n| !existing.contains(n)).collect();
         if !miss.is_empty() {
@@ -373,6 +413,12 @@ pub fn export_group_book(group: &Group, include: Option<&[&str]>) -> Result<Vec<
         let ws = wb.add_worksheet();
         ws.set_name(unique_sheet_name(&e.name, &mut used))?;
         write_enum(ws, e)?;
+    }
+    for st in &group.structs {
+        if !want(&st.name) { continue; }
+        let ws = wb.add_worksheet();
+        ws.set_name(unique_sheet_name(&st.name, &mut used))?;
+        write_struct(ws, st)?;
     }
 
     Ok(wb.save_to_buffer()?)
@@ -434,6 +480,16 @@ pub fn export_selected_book(
             hit.insert(e.name.as_str());
             wrote += 1;
         }
+        for st in &group.structs {
+            if !wanted.contains(st.name.as_str()) {
+                continue;
+            }
+            let ws = wb.add_worksheet();
+            ws.set_name(unique_sheet_name(&st.name, &mut used))?;
+            write_struct(ws, st)?;
+            hit.insert(st.name.as_str());
+            wrote += 1;
+        }
         let mut missing: Vec<&str> = wanted
             .iter()
             .filter(|n| !hit.contains(*n))
@@ -482,6 +538,7 @@ pub enum NodePatch {
     Table { name: String, fields: Option<Vec<crate::model::FieldDef>>, records: Vec<Vec<String>> },
     Constant { name: String, entries: Vec<ConstEntry> },
     Enum { name: String, entries: Vec<EnumEntry> },
+    Struct { name: String, fields: Vec<crate::model::StructField>, encoding: crate::model::StructEncoding },
 }
 
 /// 整组回写补丁。GUI / CLI 拿到后逐项 apply 到内存 group。
@@ -516,6 +573,13 @@ pub fn apply_group_patch(group: &mut Group, patch: &GroupPatch) {
                 if let Some(e) = group.enums.iter_mut().find(|e| &e.name == name) {
                     e.entries = entries.clone();
                     e.update_dirty();
+                }
+            }
+            NodePatch::Struct { name, fields, encoding } => {
+                if let Some(st) = group.structs.iter_mut().find(|s| &s.name == name) {
+                    st.fields = fields.clone();
+                    st.encoding = *encoding;
+                    st.update_dirty();
                 }
             }
         }
@@ -568,6 +632,13 @@ pub fn import_xlsx_into_group(path: &Path, group: &Group) -> Result<GroupPatch> 
         let entries = parse_enum_sheet(&range, e)?;
         patches.push(NodePatch::Enum { name: e.name.clone(), entries });
     }
+    for st in &group.structs {
+        let range = wb
+            .worksheet_range(&st.name)
+            .with_context(|| format!("读取 sheet '{}' 失败", st.name))?;
+        let (fields, encoding) = parse_struct_sheet(&range, st)?;
+        patches.push(NodePatch::Struct { name: st.name.clone(), fields, encoding });
+    }
 
     Ok(GroupPatch { patches })
 }
@@ -582,6 +653,7 @@ fn validate_sheets_match_group<R: std::io::Read + std::io::Seek>(
     for t in &group.tables { node_names.insert(t.name.as_str()); }
     for c in &group.constants { node_names.insert(c.name.as_str()); }
     for e in &group.enums { node_names.insert(e.name.as_str()); }
+    for st in &group.structs { node_names.insert(st.name.as_str()); }
 
     let sheet_names: Vec<String> = wb.sheet_names();
     let sheet_set: HashSet<&str> = sheet_names.iter().map(|s| s.as_str()).collect();
@@ -666,6 +738,37 @@ fn cell_to_storage(cell: &Data, is_date: bool) -> String {
 
 fn is_empty_row(row: &[Data]) -> bool {
     row.iter().all(|c| matches!(c, Data::Empty) || cell_to_string(c).is_empty())
+}
+
+fn parse_struct_sheet(
+    range: &Range<Data>,
+    st: &crate::model::StructDef,
+) -> Result<(Vec<crate::model::StructField>, crate::model::StructEncoding)> {
+    let rows: Vec<&[Data]> = range.rows().collect();
+    if rows.len() < 2 {
+        anyhow::bail!("struct sheet '{}' 行数不足，缺少 @struct / 编码行", st.name);
+    }
+    let a1 = rows[0].first().map(cell_to_string).unwrap_or_default();
+    if a1.trim() != "@struct" {
+        anyhow::bail!("struct sheet '{}' 的 A1 必须是 @struct", st.name);
+    }
+    let enc_raw = rows[0].get(1).map(cell_to_string).unwrap_or_default();
+    let Some(encoding) = crate::model::StructEncoding::parse(&enc_raw) else {
+        anyhow::bail!("struct sheet '{}' 的编码 {:?} 不合法（flat / json）", st.name, enc_raw);
+    };
+    let mut fields = Vec::new();
+    for row in rows.iter().skip(2) {
+        if is_empty_row(row) { continue; }
+        let name = row.first().map(cell_to_string).unwrap_or_default().trim().to_string();
+        if name.is_empty() { continue; }
+        let tbl_type = row.get(1).map(cell_to_string).unwrap_or_default().trim().to_string();
+        let desc = row.get(2).map(cell_to_string).unwrap_or_default();
+        fields.push(crate::model::StructField { name, tbl_type, desc });
+    }
+    if fields.is_empty() {
+        anyhow::bail!("struct sheet '{}' 没有字段行", st.name);
+    }
+    Ok((fields, encoding))
 }
 
 fn parse_table_sheet(
@@ -883,6 +986,7 @@ pub fn export_group_tbl(
         for t in &group.tables { existing.insert(t.name.as_str()); }
         for c in &group.constants { existing.insert(c.name.as_str()); }
         for e in &group.enums { existing.insert(e.name.as_str()); }
+        for st in &group.structs { existing.insert(st.name.as_str()); }
         let mut missing: Vec<&str> = set.iter().copied().filter(|n| !existing.contains(n)).collect();
         if !missing.is_empty() {
             missing.sort_unstable();
@@ -916,6 +1020,11 @@ pub fn export_group_tbl(
         if e.deleted || !want(&e.name) { continue; }
         fs::write(output_dir.join(format!("{}.tbl", e.name)), serialize_enum(e))?;
         nodes.push(e.name.clone());
+    }
+    for st in &group.structs {
+        if st.deleted || !want(&st.name) { continue; }
+        fs::write(output_dir.join(format!("{}.tbl", st.name)), crate::tbl::serialize_struct(st))?;
+        nodes.push(st.name.clone());
     }
     Ok(TblExportSummary { output: output_dir.to_path_buf(), nodes })
 }
@@ -988,7 +1097,7 @@ pub fn import_group_tbl(
         match parsed {
             TblFile::Table(parsed) => {
                 let Some(pos) = group.tables.iter().position(|t| t.name == name) else {
-                    if group.constants.iter().any(|c| c.name == name) || group.enums.iter().any(|e| e.name == name) {
+                    if group.constants.iter().any(|c| c.name == name) || group.enums.iter().any(|e| e.name == name) || group.structs.iter().any(|s| s.name == name) {
                         anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Table，类型不匹配", name, group.name);
                     }
                     anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
@@ -998,7 +1107,7 @@ pub fn import_group_tbl(
             }
             TblFile::Constant(parsed) => {
                 let Some(pos) = group.constants.iter().position(|c| c.name == name) else {
-                    if group.tables.iter().any(|t| t.name == name) || group.enums.iter().any(|e| e.name == name) {
+                    if group.tables.iter().any(|t| t.name == name) || group.enums.iter().any(|e| e.name == name) || group.structs.iter().any(|s| s.name == name) {
                         anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Constant，类型不匹配", name, group.name);
                     }
                     anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
@@ -1008,9 +1117,25 @@ pub fn import_group_tbl(
                 c.update_dirty();
                 group.constants[pos] = c;
             }
+            TblFile::Struct(parsed) => {
+                let Some(pos) = group.structs.iter().position(|s| s.name == name) else {
+                    if group.tables.iter().any(|t| t.name == name)
+                        || group.constants.iter().any(|c| c.name == name)
+                        || group.enums.iter().any(|e| e.name == name)
+                    {
+                        anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Struct，类型不匹配", name, group.name);
+                    }
+                    anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
+                };
+                let mut st = group.structs[pos].clone();
+                st.fields = parsed.fields;
+                st.encoding = parsed.encoding;
+                st.update_dirty();
+                group.structs[pos] = st;
+            }
             TblFile::Enum(parsed) => {
                 let Some(pos) = group.enums.iter().position(|e| e.name == name) else {
-                    if group.tables.iter().any(|t| t.name == name) || group.constants.iter().any(|c| c.name == name) {
+                    if group.tables.iter().any(|t| t.name == name) || group.constants.iter().any(|c| c.name == name) || group.structs.iter().any(|s| s.name == name) {
                         anyhow::bail!("节点 '{}' 在分组 '{}' 里不是 Enum，类型不匹配", name, group.name);
                     }
                     anyhow::bail!("分组 '{}' 不包含节点 '{}'（只允许更新已有节点）", group.name, name);
@@ -1172,6 +1297,7 @@ mod tests {
             tables: table_names.iter().map(|n| t(n)).collect(),
             constants: vec![],
             enums: vec![],
+            structs: Vec::new(),
             is_new: false,
             storage: crate::model::GroupStorage::Tbl, book_stamp: None,
         }
@@ -1185,6 +1311,7 @@ mod tests {
             tables: vec![t("t1")],
             constants: vec![c("c1")],
             enums: vec![e("e1")],
+            structs: Vec::new(),
             is_new: false,
             storage: crate::model::GroupStorage::Tbl, book_stamp: None,
         }
@@ -1389,6 +1516,7 @@ mod tests {
             tables: vec![t_date()],
             constants: vec![c_date()],
             enums: vec![],
+            structs: Vec::new(),
             is_new: false,
             storage: crate::model::GroupStorage::Tbl,
             book_stamp: None,
@@ -1421,6 +1549,7 @@ mod tests {
             tables: vec![t_date()],
             constants: vec![c_date()],
             enums: vec![],
+            structs: Vec::new(),
             is_new: false,
             storage: crate::model::GroupStorage::Xlsx,
             book_stamp: None,

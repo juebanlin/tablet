@@ -25,6 +25,34 @@ public class TplUtil {
 
     // ========== 解析工具方法 ==========
 
+    /** 尝试用生成的 Struct 类解析；不是 Struct 返回 null。 */
+    private static Object tryParseStructList(String type, String raw, SepConfig sep) {
+        if (type == null || !type.startsWith("List<@") || !type.endsWith(">")) return null;
+        String name = type.substring("List<@".length(), type.length() - 1);
+        String cls = TplUtil.class.getPackage().getName() + ".types." + name + "Struct";
+        try {
+            Class<?> c = Class.forName(cls);
+            return c.getMethod("parseList", String.class, SepConfig.class).invoke(null, raw == null ? "" : raw, sep);
+        } catch (ClassNotFoundException e) {
+            return null;
+        } catch (Exception e) {
+            throw new RuntimeException("解析 Struct 列表失败: " + type, e);
+        }
+    }
+
+    private static Object tryParseStruct(String type, String raw, SepConfig sep) {
+        if (type == null || !type.startsWith("@") || type.length() < 2) return null;
+        String cls = TplUtil.class.getPackage().getName() + ".types." + type.substring(1) + "Struct";
+        try {
+            Class<?> c = Class.forName(cls);
+            return c.getMethod("parse", String.class, SepConfig.class).invoke(null, raw == null ? "" : raw, sep);
+        } catch (ClassNotFoundException e) {
+            return null;
+        } catch (Exception e) {
+            throw new RuntimeException("解析 Struct 失败: " + type, e);
+        }
+    }
+
     /**
      * 解析分隔符配置
      * @param content 文件内容
@@ -123,7 +151,11 @@ public class TplUtil {
                     mismatchHandler.onClassFieldMissing(tableName, clazz.getSimpleName(), key, ann.value());
                 }
 
-                if (field.getType().isEnum() && ann.value().startsWith("@")) {
+                Object struct = tryParseStruct(ann.value(), raw, sep);
+                if (struct == null) struct = tryParseStructList(ann.value(), raw, sep);
+                if (struct != null) {
+                    field.set(obj, struct);
+                } else if (field.getType().isEnum() && ann.value().startsWith("@")) {
                     Object val = (raw == null || raw.isEmpty()) ? null
                         : field.getType().getMethod("fromId", int.class).invoke(null, Integer.parseInt(raw));
                     field.set(obj, val);

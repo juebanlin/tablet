@@ -118,6 +118,7 @@ mod tests {
                     tables: Vec::new(),
                     constants: Vec::new(),
                     enums: Vec::new(),
+                    structs: Vec::new(),
                     is_new: false,
                     storage: crate::model::GroupStorage::Tbl, book_stamp: None,
                 });
@@ -169,6 +170,23 @@ mod tests {
                             dirty: false,
                             deleted: false,
                             original_entries: snap, saved: true,
+                        });
+                    }
+                    SchemaMode::Struct => {
+                        let fields: Vec<crate::model::StructField> = sec.fields.iter().map(|f| crate::model::StructField {
+                            name: f.name.clone(),
+                            desc: f.desc.clone(),
+                            tbl_type: f.tbl_type.clone(),
+                        }).collect();
+                        g.structs.push(crate::model::StructDef {
+                            name: sec.name.clone(),
+                            original_name: sec.name.clone(),
+                            path: std::path::PathBuf::new(),
+                            encoding: sec.struct_encoding,
+                            original_encoding: sec.struct_encoding,
+                            original_fields: fields.clone(),
+                            fields,
+                            dirty: false, deleted: false, saved: true,
                         });
                     }
                     SchemaMode::Enum => {

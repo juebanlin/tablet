@@ -272,7 +272,33 @@ fn value_to_gd(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> String
     }
 }
 
+fn json_to_gd(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => format!("\"{}\"", gd_escape(s)),
+        serde_json::Value::Array(a) => format!("[{}]", a.iter().map(json_to_gd).collect::<Vec<_>>().join(", ")),
+        serde_json::Value::Object(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{} = {}", k, json_to_gd(v))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+fn value_to_gd_structs(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection, structs: &crate::validate::StructIndex) -> String {
+    if let Some(t) = TblType::parse(tbl_type_str) {
+        if let Some(v) = structs.cell_to_json(&t, raw, sep) { return json_to_gd(&v); }
+    }
+    value_to_gd(raw, tbl_type_str, sep)
+}
+
+pub fn export_table_gd_structs(table: &Table, sep: &SeparatorsSection, structs: &crate::validate::StructIndex) -> String {
+    export_table_gd_inner(table, sep, structs)
+}
+
 pub fn export_table_gd(table: &Table, sep: &SeparatorsSection) -> String {
+    export_table_gd_inner(table, sep, &crate::validate::StructIndex::default())
+}
+
+fn export_table_gd_inner(table: &Table, sep: &SeparatorsSection, structs: &crate::validate::StructIndex) -> String {
     let fields = &table.schema.fields;
     let export_cols: Vec<(usize, &FieldDef)> = fields.iter().enumerate()
         .filter(|(_, f)| !f.is_aux() && is_client_export(&f.export))
@@ -298,7 +324,7 @@ pub fn export_table_gd(table: &Table, sep: &SeparatorsSection) -> String {
         for &(col, field) in &export_cols {
             let raw = record.get(col).map(|v| v.as_str()).unwrap_or("");
             if raw.is_empty() { continue; }
-            let val = value_to_gd(raw, &field.tbl_type, sep);
+            let val = value_to_gd_structs(raw, &field.tbl_type, sep, structs);
             if !fields_str.is_empty() { fields_str.push_str(", "); }
             write!(fields_str, "{} = {}", field.name, val).unwrap();
         }
@@ -391,12 +417,13 @@ pub fn export_all_gdscript(project: &Project) -> Result<super::ExportResult> {
 
     let sep = &project.schema.separators;
     let output_dir = project.export_root().join(output);
+    let structs = crate::validate::StructIndex::build(&project.groups);
     let mut collected = Vec::new();
 
     for group in &project.groups {
         for table in &group.tables {
             if table.deleted { continue; }
-            let gd_src = export_table_gd(table, sep);
+            let gd_src = export_table_gd_structs(table, sep, &structs);
             let file_path = output_dir.join(format!("{}.gd", &table.name));
             collected.push((file_path, gd_src.clone()));
         }

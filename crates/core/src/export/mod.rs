@@ -453,6 +453,7 @@ pub fn check_project_node_name_collisions(project: &crate::model::Project) -> an
         for t in &group.tables { if !t.deleted { check(&t.name)?; } }
         for c in &group.constants { if !c.deleted { check(&c.name)?; } }
         for e in &group.enums { if !e.deleted { check(&e.name)?; } }
+        for st in &group.structs { if !st.deleted { check(&st.name)?; } }
     }
     Ok(())
 }

@@ -75,6 +75,10 @@ async function drag(fromSel, toSel) {
       y: r.y1 + ((r.y2 - r.y1) * i) / 8,
     });
   }
+  // 选区只跟随 pointermove 更新；7/8 插值点可能还落在前一格，松手前补一次终点。
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseMoved", button: "left", buttons: 1, x: r.x2, y: r.y2,
+  });
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", buttons: 0, clickCount: 1, x: r.x2, y: r.y2 });
 }
 

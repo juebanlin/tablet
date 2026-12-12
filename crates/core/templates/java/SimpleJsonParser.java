@@ -9,6 +9,11 @@ public class SimpleJsonParser implements IJsonParser {
         return (Map<String, Object>) parse(json.trim(), new int[]{0});
     }
 
+    @SuppressWarnings("unchecked")
+    public java.util.List<Object> parseArray(String json) {
+        return (java.util.List<Object>) parse(json.trim(), new int[]{0});
+    }
+
     private Object parse(String s, int[] pos) {
         skipWhitespace(s, pos);
         char c = s.charAt(pos[0]);

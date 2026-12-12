@@ -27,6 +27,9 @@ using Tuple4 = std::tuple<A, B, C, D>;
 struct SepConfig {
     std::string list = ";";
     std::string set = ";";
+    std::string struct_field = ",";
+    std::string list_struct_list = ";";
+    std::string list_struct_field = ",";
     std::string tuple2 = ",";
     std::string tuple3 = ",";
     std::string tuple4 = ",";

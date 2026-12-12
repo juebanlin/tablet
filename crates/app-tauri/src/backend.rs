@@ -36,6 +36,20 @@ use tablet_core::excel::{apply_group_patch, import_xlsx_into_group};
 use tablet_core::date;
 
 /// 与旧版行为一致：表格尾部留 5 行占位，方便直接输入新记录。
+/// Struct 编辑器的字段 DTO（Tauri command 入参 / 出参）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StructFieldUi {
+    pub name: String,
+    pub tbl_type: String,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StructInfoUi {
+    pub encoding: String,
+    pub fields: Vec<StructFieldUi>,
+}
+
 const EXTRA_ROWS: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +59,7 @@ pub enum SelKind {
     Table,
     Constant,
     Enum,
+    Struct,
 }
 
 #[derive(Clone)]
@@ -677,6 +692,7 @@ pub struct TypeParadigmInfo {
 pub struct TypeRefTargetInfo {
     pub name: String,
     pub is_table: bool,
+    pub is_struct: bool,
 }
 
 #[derive(Serialize)]
@@ -977,6 +993,10 @@ impl Backend {
                     self.push_node(&mut rows, &pid, &pname, &g.name, &e.name, SelKind::Enum,
                         e.deleted, !e.saved, e.dirty, false);
                 }
+                for st in &g.structs {
+                    self.push_node(&mut rows, &pid, &pname, &g.name, &st.name, SelKind::Struct,
+                        st.deleted, !st.saved, st.dirty, false);
+                }
             }
         }
 
@@ -1038,6 +1058,7 @@ impl Backend {
                 SelKind::Table => "table",
                 SelKind::Constant => "constant",
                 SelKind::Enum => "enum",
+                SelKind::Struct => "struct",
                 _ => "node",
             }
             .into(),
@@ -1084,6 +1105,9 @@ impl Backend {
             }
             Some((g, n, SelKind::Enum)) => {
                 self.engine.find_enum(g, n).map(|e| e.revertable()).unwrap_or(false)
+            }
+            Some((g, n, SelKind::Struct)) => {
+                self.engine.find_struct(g, n).map(|s| s.revertable()).unwrap_or(false)
             }
             _ => false,
         };
@@ -1178,6 +1202,7 @@ impl Backend {
                     kind: match k {
                         "constant" => SelKind::Constant,
                         "enum" => SelKind::Enum,
+                        "struct" => SelKind::Struct,
                         _ => SelKind::Table,
                     },
                 };
@@ -1302,6 +1327,7 @@ impl Backend {
             SelKind::Table => self.table_grid(&sel.group, &sel.name),
             SelKind::Constant => self.constant_grid(&sel.group, &sel.name),
             SelKind::Enum => self.enum_grid(&sel.group, &sel.name),
+            SelKind::Struct => self.struct_grid(&sel.group, &sel.name),
             _ => None,
         }
     }
@@ -1573,6 +1599,39 @@ impl Backend {
         })
     }
 
+    fn struct_grid(&self, group: &str, name: &str) -> Option<GridPayload> {
+        let st = self.engine.find_struct(group, name)?;
+        let mut rows = Vec::with_capacity(st.fields.len() + EXTRA_ROWS);
+        for f in &st.fields {
+            rows.push(vec![f.name.clone(), f.tbl_type.clone(), f.desc.clone()]);
+        }
+        for _ in 0..EXTRA_ROWS { rows.push(vec![String::new(); 3]); }
+        let (auto_width, column_widths) = self.view_state(group, "struct", name);
+        Some(GridPayload {
+            mode: "struct".into(),
+            title: format!("🧩 {group} / {name}"),
+            subtitle: format!("Struct · {} · {} 字段", st.encoding.as_str(), st.fields.len()),
+            headers: vec![vec!["name".into(), "type".into(), "desc".into()]],
+            header_kinds: vec![vec!["readonly".to_string(); 3]],
+            kinds: vec!["text".into(), "type".into(), "text".into()],
+            rows,
+            display_rows: Vec::new(),
+            errors: Vec::new(),
+            data_count: st.fields.len(),
+            editable_headers: false,
+            ref_targets: self.ref_target_names(),
+            display_field: None,
+            display_options: Vec::new(),
+            picker_header_single: self.picker_flags().0,
+            picker_data_single: self.picker_flags().1,
+            ref_cols: Vec::new(),
+            ref_list: Vec::new(),
+            ref_seps: Vec::new(),
+            auto_width,
+            column_widths,
+        })
+    }
+
     // ── 写入 ────────────────────────────────────────────────
     fn selected_node(&self) -> Option<(&str, &str, SelKind)> {
         let s = self.selected.as_ref()?;
@@ -1597,6 +1656,7 @@ impl Backend {
             SelKind::Table => self.engine.commit_table_cell(&group, &name, row, col, value),
             SelKind::Constant => self.engine.commit_constant_cell(&group, &name, row, col, value),
             SelKind::Enum => self.engine.commit_enum_cell(&group, &name, row, col, value),
+            SelKind::Struct => self.engine.commit_struct_cell(&group, &name, row, col, value),
             _ => {}
         }
         self.revalidate_live(&group, &name);
@@ -1673,6 +1733,7 @@ impl Backend {
             SelKind::Table => self.engine.clear_table_cells(&group, &name, &cells),
             SelKind::Constant => self.engine.clear_constant_cells(&group, &name, &cells),
             SelKind::Enum => self.engine.clear_enum_cells(&group, &name, &cells),
+            SelKind::Struct => self.engine.clear_struct_cells(&group, &name, &cells),
             _ => {}
         }
         self.revalidate_live(&group, &name);
@@ -1685,6 +1746,7 @@ impl Backend {
             SelKind::Table => self.engine.paste_table_data(&group, &name, row, col, &grid),
             SelKind::Constant => self.engine.paste_constant_data(&group, &name, row, col, &grid),
             SelKind::Enum => self.engine.paste_enum_data(&group, &name, row, col, &grid),
+            SelKind::Struct => self.engine.paste_struct_data(&group, &name, row, col, &grid),
             _ => {}
         }
         self.revalidate_live(&group, &name);
@@ -1697,6 +1759,7 @@ impl Backend {
             SelKind::Table => self.engine.insert_row(&group, &name, at),
             SelKind::Constant => self.engine.insert_constant_row(&group, &name, at),
             SelKind::Enum => self.engine.insert_enum_row(&group, &name, at),
+            SelKind::Struct => self.engine.insert_struct_row(&group, &name, at),
             _ => {}
         }
         self.revalidate_live(&group, &name);
@@ -1713,6 +1776,7 @@ impl Backend {
                 }
             }
             SelKind::Enum => self.engine.delete_enum_rows(&group, &name, start, end + 1),
+            SelKind::Struct => self.engine.delete_struct_rows(&group, &name, start, end + 1),
             _ => {}
         }
         self.revalidate_live(&group, &name);
@@ -2002,6 +2066,11 @@ impl Backend {
                     nodes.push(SchemaOutlineNode { name: e.name.clone(), kind: "enum".into() });
                 }
             }
+            for st in &g.structs {
+                if !st.deleted {
+                    nodes.push(SchemaOutlineNode { name: st.name.clone(), kind: "struct".into() });
+                }
+            }
             if !nodes.is_empty() {
                 out.push(SchemaOutlineGroup { group: g.name.clone(), nodes });
             }
@@ -2033,6 +2102,11 @@ impl Backend {
                     existing.insert((g.name.clone(), e.name.clone()));
                 }
             }
+            for st in &g.structs {
+                if !st.deleted {
+                    existing.insert((g.name.clone(), st.name.clone()));
+                }
+            }
         }
         let sections = schema
             .sections
@@ -2044,6 +2118,7 @@ impl Backend {
                     tablet_core::schema_model::SchemaMode::Table => "table",
                     tablet_core::schema_model::SchemaMode::Constant => "constant",
                     tablet_core::schema_model::SchemaMode::Enum => "enum",
+                    tablet_core::schema_model::SchemaMode::Struct => "struct",
                 }
                 .to_string(),
                 exists: existing.contains(&(s.group.clone(), s.name.clone())),
@@ -3008,12 +3083,17 @@ impl Backend {
         for g in &p.groups {
             for t in &g.tables {
                 if !t.deleted {
-                    refs.push(TypeRefTargetInfo { name: t.name.clone(), is_table: true });
+                    refs.push(TypeRefTargetInfo { name: t.name.clone(), is_table: true, is_struct: false });
                 }
             }
             for e in &g.enums {
                 if !e.deleted {
-                    refs.push(TypeRefTargetInfo { name: e.name.clone(), is_table: false });
+                    refs.push(TypeRefTargetInfo { name: e.name.clone(), is_table: false, is_struct: false });
+                }
+            }
+            for st in &g.structs {
+                if !st.deleted {
+                    refs.push(TypeRefTargetInfo { name: st.name.clone(), is_table: false, is_struct: true });
                 }
             }
         }
@@ -3594,6 +3674,12 @@ impl Backend {
         let action = match kind {
             "constant" => ProjectAction::NewConstant { project_id: pid, group: g, name },
             "enum" => ProjectAction::NewEnum { project_id: pid, group: g, name },
+            "struct" => ProjectAction::NewStruct {
+                project_id: pid,
+                group: g,
+                name,
+                encoding: tablet_core::model::StructEncoding::Flat,
+            },
             _ => ProjectAction::NewTable {
                 project_id: pid,
                 group: g,
@@ -3619,6 +3705,53 @@ impl Backend {
             old_name,
             new_name,
         })
+    }
+
+    pub fn struct_info(&self, _project: &str, group: &str, name: &str) -> Result<StructInfoUi, String> {
+        let st = self
+            .engine
+            .find_struct(group, name)
+            .ok_or_else(|| format!("Struct 不存在: {group}/{name}"))?;
+        Ok(StructInfoUi {
+            encoding: st.encoding.as_str().to_string(),
+            fields: st
+                .fields
+                .iter()
+                .map(|f| StructFieldUi {
+                    name: f.name.clone(),
+                    tbl_type: f.tbl_type.clone(),
+                    desc: f.desc.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    pub fn set_struct(
+        &mut self,
+        _project: &str,
+        group: &str,
+        name: &str,
+        encoding: String,
+        fields: Vec<StructFieldUi>,
+    ) -> Result<(), String> {
+        let enc = tablet_core::model::StructEncoding::parse(&encoding)
+            .ok_or_else(|| format!("Struct 编码只接受 flat / json，收到 {encoding:?}"))?;
+        let st = self
+            .engine
+            .find_struct_mut(group, name)
+            .ok_or_else(|| format!("Struct 不存在: {group}/{name}"))?;
+        st.encoding = enc;
+        st.fields = fields
+            .into_iter()
+            .map(|f| tablet_core::model::StructField {
+                name: f.name,
+                tbl_type: f.tbl_type,
+                desc: f.desc,
+            })
+            .collect();
+        st.update_dirty();
+        self.engine.revalidate(group, name);
+        Ok(())
     }
 
     // ── 存储格式转换（tbl ↔ xlsx）────────────────────────────
@@ -3867,7 +4000,8 @@ impl Backend {
     pub fn cell_issue(&self, row: usize, col: usize) -> Option<CellIssue> {
         use tablet_core::model::SeverityAction;
         use tablet_core::validate::{
-            validate_constant, validate_enum, validate_table, RefIndex, RuleIndex,
+            validate_constant, validate_enum, validate_table_with_structs, RefIndex, RuleIndex,
+            StructIndex,
         };
         let project = self.engine.active()?;
         let sel = self.selected.as_ref()?;
@@ -3881,7 +4015,8 @@ impl Backend {
                 let table = self.engine.find_table(&sel.group, &sel.name)?;
                 let refs = RefIndex::build(&project.groups);
                 let cidx = RuleIndex::build(&project.groups);
-                validate_table(table, sep, Some(&refs), Some(&cidx))
+                let structs = StructIndex::build(&project.groups);
+                validate_table_with_structs(table, sep, Some(&refs), Some(&cidx), Some(&structs))
             }
             SelKind::Constant => {
                 let constant = self.engine.find_constant(&sel.group, &sel.name)?;
@@ -3935,6 +4070,7 @@ impl Backend {
                         NodeKind::Table => "table",
                         NodeKind::Constant => "constant",
                         NodeKind::Enum => "enum",
+                        NodeKind::Struct => "struct",
                     }
                     .to_string(),
                     old_name: n.old_name,
@@ -4412,6 +4548,7 @@ fn preview_schema(schema: &TblSchema) -> SchemaPreview {
                 tablet_core::schema_model::SchemaMode::Table => "table",
                 tablet_core::schema_model::SchemaMode::Constant => "constant",
                 tablet_core::schema_model::SchemaMode::Enum => "enum",
+                tablet_core::schema_model::SchemaMode::Struct => "struct",
             }
             .to_string(),
         })

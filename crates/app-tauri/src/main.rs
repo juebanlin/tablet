@@ -19,7 +19,8 @@ use backend::{
     CellIssue, EditResult, ExportReport, ExportUi, GlobalSettingsUi, PasteGroupPreviewUi,
     PasteGroupRowUi,
     ProjectSettings, RefPickerData, RuleItem, RulesPayload,
-    SchemaImportPreview, SchemaOutlineGroup, SchemaPreview, SepInput, Snapshot, TemplateItem,
+    SchemaImportPreview, SchemaOutlineGroup, SchemaPreview, SepInput, Snapshot, StructFieldUi,
+    StructInfoUi, TemplateItem,
     TypePickerInfo, TypePreview, UniverApplyResult, UniverGroupPayload, UniverOpenRequest,
     ValidateUi,
 };
@@ -206,6 +207,32 @@ fn new_node(
     let mut b = lock(&state)?;
     b.ensure_group_unlocked(&project, &group)?;
     b.new_node(&project, &group, &kind, name, fmt)?;
+    Ok(b.snapshot())
+}
+
+#[tauri::command]
+fn struct_info(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    group: String,
+    name: String,
+) -> Result<StructInfoUi, String> {
+    let b = lock(&state)?;
+    b.struct_info(&project, &group, &name)
+}
+
+#[tauri::command]
+fn set_struct(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    group: String,
+    name: String,
+    encoding: String,
+    fields: Vec<StructFieldUi>,
+) -> Result<Snapshot, String> {
+    let mut b = lock(&state)?;
+    b.ensure_group_unlocked(&project, &group)?;
+    b.set_struct(&project, &group, &name, encoding, fields)?;
     Ok(b.snapshot())
 }
 
@@ -1135,6 +1162,8 @@ fn run_gui(workdir_arg: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             delete_column,
             new_group,
             new_node,
+            struct_info,
+            set_struct,
             rename_group,
             rename_node,
             delete_group,

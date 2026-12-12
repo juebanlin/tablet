@@ -325,7 +325,69 @@ fn value_to_ts(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> String
     }
 }
 
+fn ts_field_type_structs(tbl_type_str: &str, structs: &crate::validate::StructIndex) -> String {
+    if let Some(t) = TblType::parse(tbl_type_str) {
+        if t.paradigm == Paradigm::Ref {
+            if let Some(name) = t.ref_name.as_deref() {
+                if structs.contains(name) { return name.to_string(); }
+            }
+        }
+        if t.paradigm == Paradigm::List {
+            if let Some(TypeParam::Ref(name)) = t.params.first() {
+                if structs.contains(name) { return format!("{}[]", name); }
+            }
+        }
+    }
+    ts_field_type(tbl_type_str)
+}
+
+fn json_to_ts(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => format!("\"{}\"", ts_escape(s)),
+        serde_json::Value::Array(a) => format!("[{}]", a.iter().map(json_to_ts).collect::<Vec<_>>().join(", ")),
+        serde_json::Value::Object(o) => format!("{{ {} }}", o.iter().map(|(k, v)| format!("{}: {}", super::to_camel_case(k), json_to_ts(v))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+fn value_to_ts_structs(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection, structs: &crate::validate::StructIndex) -> String {
+    if let Some(t) = TblType::parse(tbl_type_str) {
+        if let Some(v) = structs.cell_to_json(&t, raw, sep) {
+            return json_to_ts(&v);
+        }
+    }
+    value_to_ts(raw, tbl_type_str, sep)
+}
+
+fn gen_struct_interfaces(structs: &crate::validate::StructIndex) -> String {
+    let mut s = String::new();
+    for name in structs.names() {
+        let Some(info) = structs.lookup(&name) else { continue };
+        writeln!(s, "export interface {} {{", name).unwrap();
+        for (field, ty) in info.field_names.iter().zip(info.field_types.iter()) {
+            let ty = TblType::parse(ty).map(|t| ts_field_type_structs(&t.to_type_string(), structs))
+                .unwrap_or_else(|| "unknown".to_string());
+            writeln!(s, "    {}: {};", super::to_camel_case(field), ty).unwrap();
+        }
+        writeln!(s, "}}").unwrap();
+        writeln!(s).unwrap();
+    }
+    s
+}
+
+pub fn export_table_ts_structs(table: &Table, side: TypeScriptSide, structs: &crate::validate::StructIndex) -> String {
+    let mut s = gen_struct_interfaces(structs);
+    s.push_str(&export_table_ts_inner(table, side, structs));
+    s
+}
+
 pub fn export_table_ts(table: &Table, side: TypeScriptSide) -> String {
+    export_table_ts_inner(table, side, &crate::validate::StructIndex::default())
+}
+
+fn export_table_ts_inner(table: &Table, side: TypeScriptSide, structs: &crate::validate::StructIndex) -> String {
     let fields = &table.schema.fields;
     let export_cols: Vec<(usize, &FieldDef)> = fields.iter().enumerate()
         .filter(|(_, f)| !f.is_aux() && export_visible(&f.export, side))
@@ -348,7 +410,7 @@ pub fn export_table_ts(table: &Table, side: TypeScriptSide) -> String {
             writeln!(s, "    /** {} */", super::comment_block(&field.desc)).unwrap();
         }
         // JS/TS 生态的属性名惯例是 camelCase（也跟 JSON 数据文件的 key 对齐）
-        writeln!(s, "    {}: {};", super::to_camel_case(&field.name), ts_field_type(&field.tbl_type)).unwrap();
+        writeln!(s, "    {}: {};", super::to_camel_case(&field.name), ts_field_type_structs(&field.tbl_type, structs)).unwrap();
     }
     writeln!(s, "}}").unwrap();
     writeln!(s).unwrap();
@@ -365,9 +427,19 @@ pub fn export_table_ts(table: &Table, side: TypeScriptSide) -> String {
             let raw = record.get(col).map(|v| v.as_str()).unwrap_or("");
             let val = if raw.is_empty() {
                 // 空值用类型默认值（保持 TS 类型完整性）
-                default_for_field(&field.tbl_type)
+                if let Some(t) = TblType::parse(&field.tbl_type) {
+                    if t.paradigm == Paradigm::Ref && t.ref_name.as_deref().is_some_and(|n| structs.contains(n)) {
+                        "{}".to_string()
+                    } else if t.paradigm == Paradigm::List && matches!(t.params.first(), Some(TypeParam::Ref(n)) if structs.contains(n)) {
+                        "[]".to_string()
+                    } else {
+                        default_for_field(&field.tbl_type)
+                    }
+                } else {
+                    default_for_field(&field.tbl_type)
+                }
             } else {
-                value_to_ts(raw, &field.tbl_type, sep)
+                value_to_ts_structs(raw, &field.tbl_type, sep, structs)
             };
             if !fields_str.is_empty() { fields_str.push_str(", "); }
             write!(fields_str, "{}: {}", super::to_camel_case(&field.name), val).unwrap();
@@ -494,13 +566,14 @@ pub fn export_all_typescript(project: &Project, side: TypeScriptSide) -> Result<
     let opts = super::ExportOptions { line_ending, encoding };
 
     let sep = &project.schema.separators;
+    let structs = crate::validate::StructIndex::build(&project.groups);
     let output_dir = project.export_root().join(output);
     let mut collected = Vec::new();
 
     for group in &project.groups {
         for table in &group.tables {
             if table.deleted { continue; }
-            let src = export_table_ts(table, side);
+            let src = export_table_ts_structs(table, side, &structs);
             let file_path = output_dir.join(format!("{}.ts", &table.name));
             collected.push((file_path, src.clone()));
         }

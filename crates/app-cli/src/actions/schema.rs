@@ -175,6 +175,14 @@ pub fn run_schema_show(engine: &ProjectEngine, with_rules: bool) -> Result<Vec<S
                 } else { Vec::new() },
             });
         }
+        for st in &g.structs {
+            nodes.push(SchemaNodeInfo {
+                name: st.name.clone(),
+                kind: "struct",
+                detail: format!("{} fields, {}", st.fields.len(), st.encoding.as_str()),
+                rules: Vec::new(),
+            });
+        }
         entries.push(SchemaShowEntry { group: g.name.clone(), nodes });
     }
     Ok(entries)
@@ -231,6 +239,62 @@ pub fn run_schema_add_table(
 
 pub fn run_schema_add_constant(engine: &mut ProjectEngine, group: &str, name: &str) -> Result<()> {
     add_node(engine, group, name, NodeKind::Constant, tablet_core::tbl::DEFAULT_TBL_VERSION)
+}
+
+/// 新建 Struct。字段在**同一条命令里**给全：空 Struct 过不了校验，也就落不了盘。
+pub fn run_schema_add_struct(
+    engine: &mut ProjectEngine,
+    group: &str,
+    name: &str,
+    encoding_raw: &str,
+    fields_raw: &[String],
+) -> Result<()> {
+    let encoding = tablet_core::model::StructEncoding::parse(encoding_raw)
+        .ok_or_else(|| anyhow::anyhow!("--encoding 只接受 flat / json，收到 {:?}", encoding_raw))?;
+    if fields_raw.is_empty() {
+        bail!("Struct 至少需要一个 --field");
+    }
+    let mut fields = Vec::with_capacity(fields_raw.len());
+    for raw in fields_raw {
+        let mut it = raw.splitn(3, ':');
+        let field_name = it.next().unwrap_or("").trim();
+        let ty = it.next().unwrap_or("").trim();
+        let desc = it.next().unwrap_or("").trim();
+        if field_name.is_empty() || ty.is_empty() {
+            bail!("--field \"{}\" 格式应为 NAME:TYPE[:DESC]", raw);
+        }
+        if let Some(err) = tablet_core::validate::validate_field_name(field_name) {
+            bail!("--field \"{}\" 的字段名不合法: {:?}: {}", raw, err.0, err.1);
+        }
+        if tablet_core::types::TblType::parse(ty).is_none() {
+            bail!("--field \"{}\" 的类型 {:?} 不合法", raw, ty);
+        }
+        fields.push(tablet_core::model::StructField {
+            name: field_name.to_string(),
+            desc: desc.to_string(),
+            tbl_type: ty.to_string(),
+        });
+    }
+
+    let pid = active_id(engine)?;
+    ensure_group(engine, group)?;
+    if let Some(err) = engine.validate_node_name(name) {
+        bail!("{}", err);
+    }
+    engine
+        .execute_action(&ProjectAction::NewStruct {
+            project_id: pid,
+            group: group.to_string(),
+            name: name.to_string(),
+            encoding,
+        })
+        .map_err(anyhow::Error::msg)?;
+    let node = engine
+        .find_struct_mut(group, name)
+        .ok_or_else(|| anyhow::anyhow!("新建 Struct 后找不到节点: {}/{}", group, name))?;
+    node.fields = fields;
+    node.update_dirty();
+    save_or_err(engine, "新建 Struct")
 }
 
 /// 新建 Enum。条目在**同一条命令里**给全 —— 空枚举过不了 `validate_enum`
@@ -426,6 +490,7 @@ fn node_exists(engine: &ProjectEngine, group: &str, name: &str) -> bool {
     engine.find_table(group, name).is_some()
         || engine.find_constant(group, name).is_some()
         || engine.find_enum(group, name).is_some()
+        || engine.find_struct(group, name).is_some()
 }
 
 /// `save_all()` 在项目有验证错误时**一个字节都不写**，只返回 false。对外声称"已添加 /

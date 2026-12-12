@@ -663,6 +663,28 @@
       </div>
     </div>
   </div>
+  <div class="modal" id="struct-editor" hidden>
+    <div class="modal-box se-box">
+      <div class="modal-title" id="se-title">编辑 Struct</div>
+      <div class="form-row">
+        <label>编码</label>
+        <select class="input" id="se-encoding">
+          <option value="flat">flat</option>
+          <option value="json">json</option>
+        </select>
+      </div>
+      <div class="se-table" id="se-fields"></div>
+      <div class="se-actions">
+        <button class="btn" id="se-add">添加字段</button>
+      </div>
+      <div class="modal-error" id="se-error" hidden></div>
+      <div class="modal-actions">
+        <button class="btn" id="se-cancel">取消</button>
+        <button class="btn primary" id="se-ok">保存</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal" id="create-project" hidden>
     <div class="modal-box ps-box">
       <div class="modal-title">新建项目</div>

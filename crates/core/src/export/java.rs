@@ -50,6 +50,28 @@ fn java_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
     "String".to_string()
 }
 
+fn java_field_type_structs(tbl_type_str: &str, enum_names: &HashSet<String>, structs: &HashSet<String>) -> String {
+    if let Some(t) = TblType::parse(tbl_type_str) {
+        if t.paradigm == Paradigm::Ref {
+            if let Some(name) = t.ref_name.as_deref() {
+                if structs.contains(name) { return format!("{}Struct", name); }
+            }
+        }
+        if t.paradigm == Paradigm::List {
+            if let Some(TypeParam::Ref(name)) = t.params.first() {
+                if structs.contains(name) { return format!("List<{}Struct>", name); }
+            }
+        }
+    }
+    java_field_type(tbl_type_str, enum_names)
+}
+
+fn type_uses_struct(tbl_type_str: &str, structs: &HashSet<String>) -> bool {
+    TblType::parse(tbl_type_str)
+        .map(|t| t.ref_targets().into_iter().any(|n| structs.contains(n)))
+        .unwrap_or(false)
+}
+
 fn needs_tuple_import(tbl_type_str: &str) -> bool {
     matches!(TblType::parse(tbl_type_str).map(|t| t.paradigm),
         Some(Paradigm::Tuple2) | Some(Paradigm::Tuple3) | Some(Paradigm::Tuple4) |
@@ -72,7 +94,123 @@ fn field_type_ann(tbl_type: &str, src_name: &str, java_name: &str) -> String {
     }
 }
 
-fn gen_table_tpl(table: &Table, pkg: &str, group: &str, enum_names: &HashSet<String>, lombok: bool, custom_regions: bool) -> String {
+fn gen_struct_class(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, structs: &HashSet<String>) -> String {
+    let mut s = String::new();
+    let cls = format!("{}Struct", st.name);
+    writeln!(s, "package {}.types;", pkg).unwrap();
+    writeln!(s).unwrap();
+    writeln!(s, "import java.util.*;").unwrap();
+    writeln!(s, "import java.util.regex.Pattern;").unwrap();
+    writeln!(s, "import {}.SepConfig;", pkg).unwrap();
+    writeln!(s, "import {}.SimpleJsonParser;", pkg).unwrap();
+    writeln!(s).unwrap();
+    writeln!(s, "public final class {} {{", cls).unwrap();
+    for f in &st.fields {
+        let typ = java_field_type_structs(&f.tbl_type, enum_names, structs);
+        let name = to_camel_case(&f.name);
+        writeln!(s, "    public {} {};", typ, name).unwrap();
+    }
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "    public static {} parse(String raw, SepConfig sep) {{", cls).unwrap();
+        writeln!(s, "        return parseJson(new SimpleJsonParser().parseObject(raw));").unwrap();
+        writeln!(s, "    }}").unwrap();
+    } else {
+        writeln!(s, "    public static {} parse(String raw, SepConfig sep) {{", cls).unwrap();
+        writeln!(s, "        return parseWithSep(raw, sep, sep.structField);").unwrap();
+        writeln!(s, "    }}").unwrap();
+    }
+    writeln!(s, "    public static {} parseWithSep(String raw, SepConfig sep, String fieldSep) {{", cls).unwrap();
+    writeln!(s, "        String[] p = raw.split(Pattern.quote(fieldSep), -1);").unwrap();
+    writeln!(s, "        {} o = new {}();", cls, cls).unwrap();
+    for (i, f) in st.fields.iter().enumerate() {
+        let camel = to_camel_case(&f.name);
+        let Some(t) = TblType::parse(&f.tbl_type) else { continue };
+        match &t.paradigm {
+            Paradigm::Base => {
+                let expr = match t.params.first() {
+                    Some(TypeParam::Base(BaseType::Int)) => format!("p.length > {i} ? Integer.parseInt(p[{i}].trim()) : 0"),
+                    Some(TypeParam::Base(BaseType::Long | BaseType::Date)) => format!("p.length > {i} ? Long.parseLong(p[{i}].trim()) : 0L"),
+                    Some(TypeParam::Base(BaseType::Float)) => format!("p.length > {i} ? Float.parseFloat(p[{i}].trim()) : 0f"),
+                    Some(TypeParam::Base(BaseType::Double)) => format!("p.length > {i} ? Double.parseDouble(p[{i}].trim()) : 0d"),
+                    Some(TypeParam::Base(BaseType::Bool)) => format!("p.length > {i} && (p[{i}].equals(\"true\") || p[{i}].equals(\"1\"))"),
+                    _ => format!("p.length > {i} ? p[{i}].trim() : \"\""),
+                };
+                writeln!(s, "        o.{} = {};", camel, expr).unwrap();
+            }
+            Paradigm::Ref => {
+                if let Some(name) = t.ref_name.as_deref() {
+                    if enum_names.contains(name) {
+                        writeln!(s, "        o.{} = p.length > {} ? {}.fromId(Integer.parseInt(p[{}].trim())) : null;", camel, i, name, i).unwrap();
+                    } else {
+                        writeln!(s, "        o.{} = p.length > {} ? Integer.parseInt(p[{}].trim()) : 0;", camel, i, i).unwrap();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    writeln!(s, "        return o;").unwrap();
+    writeln!(s, "    }}").unwrap();
+    writeln!(s, "    public static java.util.List<{}> parseList(String raw, SepConfig sep) {{", cls).unwrap();
+    writeln!(s, "        java.util.List<{}> out = new java.util.ArrayList<>();", cls).unwrap();
+    writeln!(s, "        if (raw == null || raw.isEmpty()) return out;").unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "        for (Object item : new SimpleJsonParser().parseArray(raw)) out.add(parseJson((Map<String,Object>) item));").unwrap();
+    } else {
+        writeln!(s, "        for (String item : raw.split(Pattern.quote(sep.listStructList), -1)) out.add(parseWithSep(item, sep, sep.listStructField));").unwrap();
+    }
+    writeln!(s, "        return out;").unwrap();
+    writeln!(s, "    }}").unwrap();
+    writeln!(s, "    @SuppressWarnings(\"unchecked\")").unwrap();
+    writeln!(s, "    public static {} parseJson(Map<String,Object> m) {{", cls).unwrap();
+    writeln!(s, "        {} o = new {}();", cls, cls).unwrap();
+    for f in &st.fields {
+        let camel = to_camel_case(&f.name);
+        let Some(t) = TblType::parse(&f.tbl_type) else { continue };
+        let key = &f.name;
+        match &t.paradigm {
+            Paradigm::Base => {
+                let expr = match t.params.first() {
+                    Some(TypeParam::Base(BaseType::Int)) => format!("((Number) m.get(\"{}\" )).intValue()", key),
+                    Some(TypeParam::Base(BaseType::Long | BaseType::Date)) => format!("((Number) m.get(\"{}\" )).longValue()", key),
+                    Some(TypeParam::Base(BaseType::Float)) => format!("((Number) m.get(\"{}\" )).floatValue()", key),
+                    Some(TypeParam::Base(BaseType::Double)) => format!("((Number) m.get(\"{}\" )).doubleValue()", key),
+                    Some(TypeParam::Base(BaseType::Bool)) => format!("Boolean.TRUE.equals(m.get(\"{}\" ))", key),
+                    _ => format!("String.valueOf(m.get(\"{}\" ))", key),
+                };
+                writeln!(s, "        o.{} = {};", camel, expr).unwrap();
+            }
+            Paradigm::Ref => {
+                if let Some(name) = t.ref_name.as_deref() {
+                    if structs.contains(name) {
+                        writeln!(s, "        o.{} = {}Struct.parseJson((Map<String,Object>) m.get(\"{}\" ));", camel, name, key).unwrap();
+                    } else if enum_names.contains(name) {
+                        writeln!(s, "        o.{} = {}.fromId(((Number) m.get(\"{}\" )).intValue());", camel, name, key).unwrap();
+                    } else {
+                        writeln!(s, "        o.{} = ((Number) m.get(\"{}\" )).intValue();", camel, key).unwrap();
+                    }
+                }
+            }
+            Paradigm::List => {
+                if let Some(TypeParam::Ref(name)) = t.params.first() {
+                    if structs.contains(name) {
+                        writeln!(s, "        java.util.List<{}Struct> list_{} = new java.util.ArrayList<>();", name, camel).unwrap();
+                        writeln!(s, "        Object raw_{} = m.get(\"{}\" );", camel, key).unwrap();
+                        writeln!(s, "        if (raw_{} instanceof java.util.List) for (Object item : (java.util.List<?>) raw_{}) list_{}.add({}Struct.parseJson((Map<String,Object>) item));", camel, camel, camel, name).unwrap();
+                        writeln!(s, "        o.{} = list_{};", camel, camel).unwrap();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    writeln!(s, "        return o;").unwrap();
+    writeln!(s, "    }}").unwrap();
+    writeln!(s, "}}").unwrap();
+    s
+}
+
+fn gen_table_tpl(table: &Table, pkg: &str, group: &str, enum_names: &HashSet<String>, structs: &HashSet<String>, lombok: bool, custom_regions: bool) -> String {
     let mut s = String::new();
     writeln!(s, "package {}.tpl;", pkg).unwrap();
     writeln!(s).unwrap();
@@ -85,7 +223,9 @@ fn gen_table_tpl(table: &Table, pkg: &str, group: &str, enum_names: &HashSet<Str
         .filter(|f| !f.is_aux() && is_server_export(&f.export))
         .collect();
 
-    if fields.iter().any(|f| needs_tuple_import(&f.tbl_type)) {
+    if fields.iter().any(|f| needs_tuple_import(&f.tbl_type))
+        || fields.iter().any(|f| type_uses_struct(&f.tbl_type, structs))
+    {
         writeln!(s, "import {}.types.*;", pkg).unwrap();
     }
     if lombok {
@@ -99,7 +239,7 @@ fn gen_table_tpl(table: &Table, pkg: &str, group: &str, enum_names: &HashSet<Str
     writeln!(s, "public class {}Tpl implements ITpl {{", table.name).unwrap();
 
     for f in &fields {
-        let jtype = java_field_type(&f.tbl_type, enum_names);
+        let jtype = java_field_type_structs(&f.tbl_type, enum_names, structs);
         let name = to_camel_case(&f.name);
         if !f.desc.is_empty() {
             writeln!(s, "    /** {} */", comment_block(&f.desc)).unwrap();
@@ -120,7 +260,7 @@ fn gen_table_tpl(table: &Table, pkg: &str, group: &str, enum_names: &HashSet<Str
         writeln!(s).unwrap();
         for f in &fields {
             if f.name == "id" { continue; }
-            let jtype = java_field_type(&f.tbl_type, enum_names);
+            let jtype = java_field_type_structs(&f.tbl_type, enum_names, structs);
             let camel = to_camel_case(&f.name);
             let pascal = to_pascal_case(&f.name);
             writeln!(s, "    public {} get{}() {{ return {}; }}", jtype, pascal, camel).unwrap();
@@ -134,7 +274,7 @@ fn gen_table_tpl(table: &Table, pkg: &str, group: &str, enum_names: &HashSet<Str
     s
 }
 
-fn gen_constant_tpl(constant: &Constant, pkg: &str, group: &str, enum_names: &HashSet<String>, lombok: bool, custom_regions: bool) -> String {
+fn gen_constant_tpl(constant: &Constant, pkg: &str, group: &str, enum_names: &HashSet<String>, structs: &HashSet<String>, lombok: bool, custom_regions: bool) -> String {
     let mut s = String::new();
     writeln!(s, "package {}.tpl;", pkg).unwrap();
     writeln!(s).unwrap();
@@ -147,7 +287,9 @@ fn gen_constant_tpl(constant: &Constant, pkg: &str, group: &str, enum_names: &Ha
         .filter(|e| is_server_export(&e.export) && !e.name.is_empty())
         .collect();
 
-    if entries.iter().any(|e| needs_tuple_import(&e.tbl_type)) {
+    if entries.iter().any(|e| needs_tuple_import(&e.tbl_type))
+        || entries.iter().any(|e| type_uses_struct(&e.tbl_type, structs))
+    {
         writeln!(s, "import {}.types.*;", pkg).unwrap();
     }
     if lombok {
@@ -161,7 +303,7 @@ fn gen_constant_tpl(constant: &Constant, pkg: &str, group: &str, enum_names: &Ha
     writeln!(s, "public class {}Tpl implements IConstTpl {{", constant.name).unwrap();
 
     for e in &entries {
-        let jtype = java_field_type(&e.tbl_type, enum_names);
+        let jtype = java_field_type_structs(&e.tbl_type, enum_names, structs);
         let name = to_camel_case(&e.name);
         if !e.desc.is_empty() {
             writeln!(s, "    /** {} */", comment_block(&e.desc)).unwrap();
@@ -174,7 +316,7 @@ fn gen_constant_tpl(constant: &Constant, pkg: &str, group: &str, enum_names: &Ha
     // IConstTpl 是空接口，没有强制；getter 纯粹给业务代码用，所以整块可以交给 Lombok
     if !lombok {
         for e in &entries {
-            let jtype = java_field_type(&e.tbl_type, enum_names);
+            let jtype = java_field_type_structs(&e.tbl_type, enum_names, structs);
             let camel = to_camel_case(&e.name);
             let pascal = to_pascal_case(&e.name);
             writeln!(s, "    public {} get{}() {{ return {}; }}", jtype, pascal, camel).unwrap();
@@ -325,11 +467,21 @@ pub fn export_all_java(project: &Project) -> Result<super::ExportResult> {
         .filter(|e| !e.deleted)
         .map(|e| e.name.clone())
         .collect();
+    let structs: HashSet<String> = project.groups.iter()
+        .flat_map(|g| g.structs.iter())
+        .filter(|s| !s.deleted)
+        .map(|s| s.name.clone())
+        .collect();
 
     for group in &project.groups {
+        for st in &group.structs {
+            if st.deleted { continue; }
+            let content = gen_struct_class(st, pkg, &enum_names, &structs);
+            collect(&types_dir, &format!("{}Struct.java", st.name), &content);
+        }
         for table in &group.tables {
             if table.deleted { continue; }
-            let content = gen_table_tpl(table, pkg, &group.name, &enum_names, lombok, custom_regions);
+            let content = gen_table_tpl(table, pkg, &group.name, &enum_names, &structs, lombok, custom_regions);
             let filename = format!("{}Tpl.java", &table.name);
             collect(&tpl_dir, &filename, &content);
             writeln!(register_lines, "        map.put(\"{}\", {}.tpl.{}Tpl.class);",
@@ -338,7 +490,7 @@ pub fn export_all_java(project: &Project) -> Result<super::ExportResult> {
 
         for constant in &group.constants {
             if constant.deleted { continue; }
-            let content = gen_constant_tpl(constant, pkg, &group.name, &enum_names, lombok, custom_regions);
+            let content = gen_constant_tpl(constant, pkg, &group.name, &enum_names, &structs, lombok, custom_regions);
             let filename = format!("{}Tpl.java", &constant.name);
             collect(&tpl_dir, &filename, &content);
             writeln!(register_lines, "        map.put(\"{}\", {}.tpl.{}Tpl.class);",
@@ -456,7 +608,7 @@ mod tests {
         let t = super::super::test_fixtures::table("Item", vec![
             super::super::test_fixtures::field("stack_max", "堆叠上限", "int"),
         ]);
-        let out = gen_table_tpl(&t, "com.game.config", "item", &no_enums(), false, false);
+        let out = gen_table_tpl(&t, "com.game.config", "item", &no_enums(), &std::collections::HashSet::new(), false, false);
         assert!(out.contains("/** 堆叠上限 */"), "got:\n{}", out);
         // 数据文件 key 是源名 snake_case，Java 字段是 camelCase，反射加载器取不到，
         // 所以源名与字段名不一致时注解要带上 name（@01.8.1）
@@ -472,7 +624,7 @@ mod tests {
 
     #[test]
     fn lombok_on_emits_annotation_and_no_explicit_getters() {
-        let out = gen_table_tpl(&sample_table(), "com.game.config", "item", &no_enums(), true, false);
+        let out = gen_table_tpl(&sample_table(), "com.game.config", "item", &no_enums(), &std::collections::HashSet::new(), true, false);
         assert!(out.contains("import lombok.Getter;"), "got:\n{}", out);
         assert!(out.contains("@Getter\npublic class ItemTpl"), "got:\n{}", out);
         // 显式 getter 全部让位给 Lombok
@@ -484,7 +636,7 @@ mod tests {
     fn lombok_on_keeps_get_id_override() {
         // ITpl 声明了 int getId()，TplHolder 注册表也在调；Lombok 见同名方法会跳过，
         // 所以这一行必须留着，且不能因为开了 Lombok 就消失
-        let out = gen_table_tpl(&sample_table(), "com.game.config", "item", &no_enums(), true, false);
+        let out = gen_table_tpl(&sample_table(), "com.game.config", "item", &no_enums(), &std::collections::HashSet::new(), true, false);
         assert!(out.contains("@Override\n    public int getId() { return id; }"), "got:\n{}", out);
         // 也不能出现第二份（Lombok 那边不会重复生成，但生成器自己别写两遍）
         assert_eq!(out.matches("public int getId()").count(), 1, "got:\n{}", out);
@@ -492,7 +644,7 @@ mod tests {
 
     #[test]
     fn lombok_off_keeps_explicit_getters_and_no_import() {
-        let out = gen_table_tpl(&sample_table(), "com.game.config", "item", &no_enums(), false, false);
+        let out = gen_table_tpl(&sample_table(), "com.game.config", "item", &no_enums(), &std::collections::HashSet::new(), false, false);
         assert!(!out.contains("lombok"), "got:\n{}", out);
         assert!(out.contains("public int getStackMax() { return stackMax; }"), "got:\n{}", out);
         // 关闭时常量/布尔字段仍是 getXxx()，与开启 Lombok 后的 isXxx() 不同——这是有意的，
@@ -505,11 +657,11 @@ mod tests {
         let c = super::super::test_fixtures::constant("GameConst", vec![
             super::super::test_fixtures::entry("version", "版本号", "str"),
         ]);
-        let on = gen_constant_tpl(&c, "com.game.config", "global", &no_enums(), true, false);
+        let on = gen_constant_tpl(&c, "com.game.config", "global", &no_enums(), &std::collections::HashSet::new(), true, false);
         assert!(on.contains("@Getter\npublic class GameConstTpl"), "got:\n{}", on);
         assert!(!on.contains("public String getVersion()"), "got:\n{}", on);
 
-        let off = gen_constant_tpl(&c, "com.game.config", "global", &no_enums(), false, false);
+        let off = gen_constant_tpl(&c, "com.game.config", "global", &no_enums(), &std::collections::HashSet::new(), false, false);
         assert!(!off.contains("lombok"), "got:\n{}", off);
         assert!(off.contains("public String getVersion() { return version; }"), "got:\n{}", off);
     }
