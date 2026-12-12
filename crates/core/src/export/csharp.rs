@@ -278,6 +278,26 @@ fn cs_numeric_bin(param: &TypeParam) -> Option<(String, String)> {
 }
 
 /// 全部参数都能走 BIN 数值压缩时，返回泛型实参和 `v =>` 转换表达式。
+fn cs_numeric_bin_checked(param: &TypeParam, structs: &HashSet<String>) -> Option<(String, String)> {
+    if let TypeParam::Ref(name) = param {
+        if structs.contains(name) {
+            return None;
+        }
+    }
+    cs_numeric_bin(param)
+}
+
+fn cs_numeric_args_checked(params: &[TypeParam], structs: &HashSet<String>) -> Option<(Vec<String>, Vec<String>)> {
+    let mut types = Vec::with_capacity(params.len());
+    let mut convs = Vec::with_capacity(params.len());
+    for p in params {
+        let (t, c) = cs_numeric_bin_checked(p, structs)?;
+        types.push(t);
+        convs.push(c);
+    }
+    Some((types, convs))
+}
+
 fn cs_numeric_args(params: &[TypeParam]) -> Option<(Vec<String>, Vec<String>)> {
     let mut types = Vec::with_capacity(params.len());
     let mut convs = Vec::with_capacity(params.len());
@@ -649,7 +669,7 @@ fn gen_table_load_bin(
                     writeln!(s, "                obj.{} = ({})t.GetInt32({}, i);", pascal, typ, ci).unwrap();
                 }
                 Paradigm::List => {
-                    if let Some((ty, conv)) = t.params.first().and_then(cs_numeric_bin) {
+                    if let Some((ty, conv)) = t.params.first().and_then(|p| cs_numeric_bin_checked(p, structs)) {
                         writeln!(s, "                obj.{} = t.GetList<{}>({}, i, v => {});", pascal, ty, ci, conv).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -657,7 +677,7 @@ fn gen_table_load_bin(
                     }
                 }
                 Paradigm::ListList => {
-                    if let Some((ty, conv)) = t.params.first().and_then(cs_numeric_bin) {
+                    if let Some((ty, conv)) = t.params.first().and_then(|p| cs_numeric_bin_checked(p, structs)) {
                         writeln!(s, "                obj.{} = t.GetListList<{}>({}, i, v => {});", pascal, ty, ci, conv).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -666,6 +686,7 @@ fn gen_table_load_bin(
                 }
                 Paradigm::ListListList => {
                     let getter = match t.params.first() {
+                        Some(TypeParam::Ref(name)) if structs.contains(name) => None,
                         Some(TypeParam::Base(BaseType::Int)) | Some(TypeParam::Ref(_)) => Some("GetInt32Nested3"),
                         Some(TypeParam::Base(BaseType::Long | BaseType::Date)) => Some("GetInt64Nested3"),
                         Some(TypeParam::Base(BaseType::Bool)) => Some("GetBoolNested3"),
@@ -679,8 +700,8 @@ fn gen_table_load_bin(
                     }
                 }
                 Paradigm::MapList => {
-                    let key = t.params.first().and_then(cs_numeric_bin);
-                    let val = t.params.get(1).and_then(cs_numeric_bin);
+                    let key = t.params.first().and_then(|p| cs_numeric_bin_checked(p, structs));
+                    let val = t.params.get(1).and_then(|p| cs_numeric_bin_checked(p, structs));
                     if let (Some((kt, kc)), Some((vt, vc))) = (key, val) {
                         writeln!(s, "                obj.{} = t.GetMapList<{}, {}>({}, i, v => {}, v => {});", pascal, kt, vt, ci, kc, vc).unwrap();
                     } else {
@@ -689,7 +710,7 @@ fn gen_table_load_bin(
                     }
                 }
                 Paradigm::Set => {
-                    if let Some((ty, conv)) = t.params.first().and_then(cs_numeric_bin) {
+                    if let Some((ty, conv)) = t.params.first().and_then(|p| cs_numeric_bin_checked(p, structs)) {
                         writeln!(s, "                obj.{} = t.GetSet<{}>({}, i, v => {});", pascal, ty, ci, conv).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -698,7 +719,7 @@ fn gen_table_load_bin(
                 }
                 Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4 => {
                     let n = t.params.len();
-                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                    if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                         writeln!(s, "                obj.{} = t.GetTuple{}<{}>({}, i, {});", pascal, n, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -707,7 +728,7 @@ fn gen_table_load_bin(
                 }
                 Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4 => {
                     let n = t.params.len();
-                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                    if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                         writeln!(s, "                obj.{} = t.GetListTuple{}<{}>({}, i, {});", pascal, n, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -715,7 +736,7 @@ fn gen_table_load_bin(
                     }
                 }
                 Paradigm::Map => {
-                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                    if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                         writeln!(s, "                obj.{} = t.GetMap<{}>({}, i, {});", pascal, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -724,7 +745,7 @@ fn gen_table_load_bin(
                 }
                 Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4 => {
                     let n = t.params.len() - 1;
-                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                    if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                         writeln!(s, "                obj.{} = t.GetMapTuple{}<{}>({}, i, {});", pascal, n, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -732,7 +753,7 @@ fn gen_table_load_bin(
                     }
                 }
                 Paradigm::ListMap => {
-                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                    if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                         writeln!(s, "                obj.{} = t.GetListMap<{}>({}, i, {});", pascal, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
@@ -740,7 +761,7 @@ fn gen_table_load_bin(
                     }
                 }
                 Paradigm::MapMap => {
-                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                    if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                         writeln!(s, "                obj.{} = t.GetMapMap<{}>({}, i, {});", pascal, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
                     } else {
                         writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",

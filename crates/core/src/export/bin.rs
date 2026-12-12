@@ -680,7 +680,7 @@ fn pack_stream(values: &[i64]) -> (i64, u8, Vec<u8>) {
     let min = values.iter().copied().min().unwrap_or(0);
     let max = values.iter().copied().max().unwrap_or(0);
     let width = bits_needed((max as i128) - (min as i128));
-    let deltas: Vec<u64> = values.iter().map(|v| (v - min) as u64).collect();
+    let deltas: Vec<u64> = values.iter().map(|v| (*v as i128 - min as i128) as u64).collect();
     (min, width, pack_bits(&deltas, width))
 }
 
@@ -741,7 +741,7 @@ fn encode_int3(t: &TblType, values: &[String], sep: &SeparatorsSection) -> Optio
     out.extend_from_slice(&(leaves.len() as u32).to_le_bytes());
     out.push(count_width);
     out.extend_from_slice(&count_bits);
-    let deltas: Vec<u64> = leaves.iter().map(|v| (v - min) as u64).collect();
+    let deltas: Vec<u64> = leaves.iter().map(|v| (*v as i128 - min as i128) as u64).collect();
     out.extend_from_slice(&pack_bits(&deltas, width));
     Some((leaf_tag, out))
 }
@@ -949,7 +949,7 @@ fn pack_int(values: &[String], native_bits: u8, native_bytes: usize) -> Option<V
     let mut out = Vec::with_capacity(packed_len);
     out.extend_from_slice(&min.to_le_bytes());
     out.push(width as u8);
-    out.extend_from_slice(&pack_bits(&nums.iter().map(|n| (n - min) as u64).collect::<Vec<_>>(), width));
+    out.extend_from_slice(&pack_bits(&nums.iter().map(|n| (*n as i128 - min as i128) as u64).collect::<Vec<_>>(), width));
     Some(out)
 }
 
@@ -1016,13 +1016,16 @@ fn pack_int_delta(values: &[String]) -> Option<Vec<u8>> {
         return None;
     }
     let nums: Vec<i64> = values.iter().map(|v| parse_i64(v)).collect();
-    let deltas: Vec<i64> = nums.windows(2).map(|w| w[1] - w[0]).collect();
-    let min = deltas.iter().copied().min()?;
-    let max = deltas.iter().copied().max()?;
-    let width = bits_needed((max as i128) - (min as i128));
+    let deltas: Vec<i128> = nums.windows(2).map(|w| w[1] as i128 - w[0] as i128).collect();
+    let min = *deltas.iter().min()?;
+    let max = *deltas.iter().max()?;
+    if min < i64::MIN as i128 || max > i64::MAX as i128 {
+        return None;
+    }
+    let width = bits_needed(max - min);
     let mut out = Vec::with_capacity(17 + pack_bits_len(deltas.len(), width));
     out.extend_from_slice(&nums[0].to_le_bytes());
-    out.extend_from_slice(&min.to_le_bytes());
+    out.extend_from_slice(&(min as i64).to_le_bytes());
     out.push(width);
     let packed: Vec<u64> = deltas.iter().map(|d| (d - min) as u64).collect();
     out.extend_from_slice(&pack_bits(&packed, width));
@@ -1884,6 +1887,27 @@ mod tests {
         assert_eq!(encode_list_map(&lm, &["1:2".into()], &sep.list_map).unwrap().0, TAG_LIST_MAP_NUM);
         let mm = TblType::parse("Map<int,Map<int,int>>").unwrap();
         assert_eq!(encode_map_map(&mm, &["1:2=3".into()], &sep.map_map).unwrap().0, TAG_MAP_MAP_NUM);
+    }
+
+    #[test]
+    fn future_types_fall_back_to_raw_without_breaking() {
+        let sep = SeparatorsSection::default();
+        // 未来新增的复合类型如果 TblType 不认识：tag_of 退回 TAG_STR，正常编码退回原文本。
+        assert!(TblType::parse("FutureBox<int>").is_none());
+        assert_eq!(tag_of(None), TAG_STR);
+        let spec = ColSpec::new_typed(
+            "future".into(),
+            "FutureBox<int>".into(),
+            TAG_STR,
+            vec!["a|b".into(), "a|b".into(), "c".into()],
+            &sep,
+            None,
+            None,
+        );
+        assert!(matches!(spec.tag, TAG_STR | TAG_STR_PACKED | TAG_DEDUP), "future type 应走 raw/去重，而不是未知 tag: {}", spec.tag);
+        let (tag, block) = encode_normal(None, TAG_STR, &["x".into(), "y".into()], &sep, None);
+        assert!(matches!(tag, TAG_STR | TAG_STR_PACKED), "unknown type 不应 panic");
+        assert!(!block.is_empty());
     }
 
     #[test]
