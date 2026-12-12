@@ -20,6 +20,32 @@ using System.Text;
 
 namespace {{NAMESPACE}}
 {
+    internal sealed class Num1Meta { public int[] Starts; public int PackedStart; }
+    internal sealed class Num2Meta { public int[] ShapeStarts; public int[] Starts; public int PackedStart; }
+    internal sealed class Int3Meta { public int[] ShapeStarts; public int[] Starts; public int PackedStart; }
+    internal sealed class MapListMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; }
+    internal sealed class MapMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; public int Arity; }
+    internal sealed class ListMapMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; }
+    internal sealed class MapMapMeta { public int[] ShapeStarts; public int[] OuterStarts; public int[] InnerStarts; public int[] ValStarts; public int OuterStart; public int InnerStart; public int ValStart; }
+    internal sealed class ShapePosMeta
+    {
+        public int ValueCount;
+        public int[][] Shapes;
+        public int[] ShapeIds;
+        public int[] Modes;
+        public long[] RawBase;
+        public byte[] RawWidth;
+        public int[] RawStart;
+        public int[] DictCount;
+        public long[] DictBase;
+        public byte[] DictWidth;
+        public int[] DictStart;
+        public byte[] IdxWidth;
+        public int[] IdxStart;
+        public int[] TotalLeaves;
+        public int[][] PosPrefix;
+    }
+
     public sealed class TblBinColumn
     {
         public string Name = "";
@@ -37,8 +63,17 @@ namespace {{NAMESPACE}}
         public long[] RleVals;
         public int[] DedupIndexes;
         public int[] GlobalIndexes;
+        internal Num1Meta Num1;
+        internal Num2Meta Num2;
+        internal Int3Meta Int3;
+        internal ShapePosMeta ShapePos;
+        internal MapListMeta MapList;
+        internal MapMeta Map;
+        internal ListMapMeta ListMap;
+        internal MapMapMeta MapMap;
         public int[] StrOffsets;
         public int StrBlob;
+        public string[] StrCache;
         public bool Packed;
         public byte BitWidth;
         public long PackedBase;
@@ -347,32 +382,20 @@ namespace {{NAMESPACE}}
                 return ReadNested3ShapePos<T>(c, row, conv);
             if (c.Tag != TagInt3I32 && c.Tag != TagInt3I64)
                 throw new InvalidOperationException("该列不是三层整数数组");
-            int countsStart = c.Offset + 14;
+            if (c.Int3 == null) c.Int3 = BuildInt3(c);
+            int shapePos = c.Int3.ShapeStarts[row];
             byte countWidth = Data[c.Offset + 13];
-            int countIndex = 0;
-            int leaf = 0;
-            List<int[]> targetMid = null;
-            for (int r = 0; r < c.Count; r++)
+            int outN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+            var targetMid = new List<int[]>(outN);
+            for (int o = 0; o < outN; o++)
             {
-                int outN = ReadCountAt(countsStart, ref countIndex, countWidth);
-                var midCounts = new List<int[]>(outN);
-                int rowLeaves = 0;
-                for (int o = 0; o < outN; o++)
-                {
-                    int midN = ReadCountAt(countsStart, ref countIndex, countWidth);
-                    var innerCounts = new int[midN];
-                    for (int m = 0; m < midN; m++)
-                    {
-                        innerCounts[m] = ReadCountAt(countsStart, ref countIndex, countWidth);
-                        rowLeaves += innerCounts[m];
-                    }
-                    midCounts.Add(innerCounts);
-                }
-                if (r < row) leaf += rowLeaves;
-                else if (r == row) targetMid = midCounts;
+                int midN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+                var innerCounts = new int[midN];
+                for (int m = 0; m < midN; m++) innerCounts[m] = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+                targetMid.Add(innerCounts);
             }
-            int packedStart = countsStart + (countIndex * countWidth + 7) / 8;
-            if (targetMid == null) return new List<List<List<T>>>();
+            int leaf = c.Int3.Starts[row];
+            int packedStart = c.Int3.PackedStart;
             var outer = new List<List<List<T>>>();
             foreach (var innerCounts in targetMid)
             {
@@ -395,82 +418,32 @@ namespace {{NAMESPACE}}
 
         List<List<List<T>>> ReadNested3ShapePos<T>(TblBinColumn c, int row, Func<long, T> conv)
         {
-            int p = c.Offset;
-            int valueCount = (int)ReadU32(Data, p); p += 4;
-            int shapeCount = (int)ReadU32(Data, p); p += 4;
-            var shapes = new int[shapeCount][];
-            for (int si = 0; si < shapeCount; si++)
-            {
-                int len = (int)ReadVarint(Data, ref p);
-                var sc = new int[len];
-                for (int i = 0; i < len; i++) sc[i] = (int)ReadVarint(Data, ref p);
-                shapes[si] = sc;
-            }
-            byte shapeWidth = Data[p++];
-            int shapeStart = p;
-            p += (valueCount * shapeWidth + 7) / 8;
-            int positionCount = Data[p++];
-            int[] totalLeaves = new int[positionCount];
-            int[] shapeIds = new int[valueCount];
-            for (int v = 0; v < valueCount; v++)
-            {
-                int sid = shapeWidth == 0 ? 0 : (int)ReadPackedBits(Data, shapeStart, v, shapeWidth);
-                shapeIds[v] = sid;
-                AddLeaves(shapes[sid], totalLeaves);
-            }
-            int[] modes = new int[positionCount];
-            long[] rawBase = new long[positionCount];
-            byte[] rawWidth = new byte[positionCount];
-            int[] rawStart = new int[positionCount];
-            int[] dictCount = new int[positionCount];
-            long[] dictBase = new long[positionCount];
-            byte[] dictWidth = new byte[positionCount];
-            int[] dictStart = new int[positionCount];
-            byte[] idxWidth = new byte[positionCount];
-            int[] idxStart = new int[positionCount];
-            for (int pi = 0; pi < positionCount; pi++)
-            {
-                modes[pi] = Data[p++];
-                if (modes[pi] == 0)
-                {
-                    rawBase[pi] = ReadI64(Data, p); p += 8;
-                    rawWidth[pi] = Data[p++];
-                    rawStart[pi] = p;
-                    p += (totalLeaves[pi] * rawWidth[pi] + 7) / 8;
-                }
-                else
-                {
-                    dictCount[pi] = (int)ReadU32(Data, p); p += 4;
-                    dictBase[pi] = ReadI64(Data, p); p += 8;
-                    dictWidth[pi] = Data[p++];
-                    dictStart[pi] = p;
-                    p += (dictCount[pi] * dictWidth[pi] + 7) / 8;
-                    idxWidth[pi] = Data[p++];
-                    idxStart[pi] = p;
-                    p += (totalLeaves[pi] * idxWidth[pi] + 7) / 8;
-                }
-            }
+            if (c.ShapePos == null) c.ShapePos = BuildShapePos(c);
+            var meta = c.ShapePos;
+            int valueCount = meta.ValueCount;
+            var shapes = meta.Shapes;
+            var shapeIds = meta.ShapeIds;
             if (row < 0 || row >= valueCount) return new List<List<List<T>>>();
             int shapeId = shapeIds[row];
             var counts = shapes[shapeId];
+            int positionCount = meta.Modes.Length;
             var posVals = new List<long>[positionCount];
             for (int pi = 0; pi < positionCount; pi++)
             {
-                int start = 0;
-                for (int v = 0; v < row; v++) start += CountAt(shapes[shapeIds[v]], pi);
+                int start = meta.PosPrefix[pi][row];
                 int count = CountAt(counts, pi);
                 var vals = new List<long>(count);
                 for (int i = 0; i < count; i++)
                 {
                     long v;
-                    if (modes[pi] == 0)
+                    if (meta.Modes[pi] == 0)
                     {
-                        v = rawBase[pi] + (long)ReadPackedBits(Data, rawStart[pi], start + i, rawWidth[pi]);
+                        v = meta.RawBase[pi] + (long)ReadPackedBits(Data, meta.RawStart[pi], start + i, meta.RawWidth[pi]);
                     }
                     else
                     {
-                        int di = (int)ReadPackedBits(Data, idxStart[pi], start + i, idxWidth[pi]);
-                        v = dictBase[pi] + (long)ReadPackedBits(Data, dictStart[pi], di, dictWidth[pi]);
+                        int di = (int)ReadPackedBits(Data, meta.IdxStart[pi], start + i, meta.IdxWidth[pi]);
+                        v = meta.DictBase[pi] + (long)ReadPackedBits(Data, meta.DictStart[pi], di, meta.DictWidth[pi]);
                     }
                     vals.Add(v);
                 }
@@ -497,6 +470,233 @@ namespace {{NAMESPACE}}
                 outer.Add(mid);
             }
             return outer;
+        }
+
+        Num1Meta BuildNum1(TblBinColumn c)
+        {
+            int countsStart = c.Offset + 14;
+            byte cw = Data[c.Offset + 13];
+            var starts = new int[c.Count + 1];
+            int ci = 0, leaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                starts[r] = leaf;
+                leaf += ReadCountAt(countsStart, ref ci, cw);
+            }
+            starts[c.Count] = leaf;
+            return new Num1Meta { Starts = starts, PackedStart = countsStart + (ci * cw + 7) / 8 };
+        }
+
+        Num2Meta BuildNum2(TblBinColumn c)
+        {
+            int countsStart = c.Offset + 14;
+            byte cw = Data[c.Offset + 13];
+            var shapeStarts = new int[c.Count];
+            var starts = new int[c.Count + 1];
+            int ci = 0, leaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                shapeStarts[r] = ci;
+                starts[r] = leaf;
+                int outN = ReadCountAt(countsStart, ref ci, cw);
+                for (int o = 0; o < outN; o++) leaf += ReadCountAt(countsStart, ref ci, cw);
+            }
+            starts[c.Count] = leaf;
+            return new Num2Meta { ShapeStarts = shapeStarts, Starts = starts, PackedStart = countsStart + (ci * cw + 7) / 8 };
+        }
+
+        Int3Meta BuildInt3(TblBinColumn c)
+        {
+            int countsStart = c.Offset + 14;
+            byte cw = Data[c.Offset + 13];
+            var shapeStarts = new int[c.Count];
+            var starts = new int[c.Count + 1];
+            int ci = 0, leaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                shapeStarts[r] = ci;
+                starts[r] = leaf;
+                int outN = ReadCountAt(countsStart, ref ci, cw);
+                for (int o = 0; o < outN; o++)
+                {
+                    int midN = ReadCountAt(countsStart, ref ci, cw);
+                    for (int m = 0; m < midN; m++) leaf += ReadCountAt(countsStart, ref ci, cw);
+                }
+            }
+            starts[c.Count] = leaf;
+            return new Int3Meta { ShapeStarts = shapeStarts, Starts = starts, PackedStart = countsStart + (ci * cw + 7) / 8 };
+        }
+
+        ShapePosMeta BuildShapePos(TblBinColumn c)
+        {
+            int p = c.Offset;
+            int valueCount = (int)ReadU32(Data, p); p += 4;
+            int shapeCount = (int)ReadU32(Data, p); p += 4;
+            var shapes = new int[shapeCount][];
+            for (int si = 0; si < shapeCount; si++)
+            {
+                int len = (int)ReadVarint(Data, ref p);
+                var sc = new int[len];
+                for (int i = 0; i < len; i++) sc[i] = (int)ReadVarint(Data, ref p);
+                shapes[si] = sc;
+            }
+            byte shapeWidth = Data[p++];
+            int shapeStart = p;
+            p += (valueCount * shapeWidth + 7) / 8;
+            int positionCount = Data[p++];
+            var totalLeaves = new int[positionCount];
+            var shapeIds = new int[valueCount];
+            for (int v = 0; v < valueCount; v++)
+            {
+                int sid = shapeWidth == 0 ? 0 : (int)ReadPackedBits(Data, shapeStart, v, shapeWidth);
+                shapeIds[v] = sid;
+                AddLeaves(shapes[sid], totalLeaves);
+            }
+            var meta = new ShapePosMeta
+            {
+                ValueCount = valueCount, Shapes = shapes, ShapeIds = shapeIds,
+                Modes = new int[positionCount],
+                RawBase = new long[positionCount], RawWidth = new byte[positionCount], RawStart = new int[positionCount],
+                DictCount = new int[positionCount], DictBase = new long[positionCount], DictWidth = new byte[positionCount],
+                DictStart = new int[positionCount], IdxWidth = new byte[positionCount], IdxStart = new int[positionCount],
+                TotalLeaves = totalLeaves,
+            };
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                meta.Modes[pi] = Data[p++];
+                if (meta.Modes[pi] == 0)
+                {
+                    meta.RawBase[pi] = ReadI64(Data, p); p += 8;
+                    meta.RawWidth[pi] = Data[p++];
+                    meta.RawStart[pi] = p;
+                    p += (totalLeaves[pi] * meta.RawWidth[pi] + 7) / 8;
+                }
+                else
+                {
+                    meta.DictCount[pi] = (int)ReadU32(Data, p); p += 4;
+                    meta.DictBase[pi] = ReadI64(Data, p); p += 8;
+                    meta.DictWidth[pi] = Data[p++];
+                    meta.DictStart[pi] = p;
+                    p += (meta.DictCount[pi] * meta.DictWidth[pi] + 7) / 8;
+                    meta.IdxWidth[pi] = Data[p++];
+                    meta.IdxStart[pi] = p;
+                    p += (totalLeaves[pi] * meta.IdxWidth[pi] + 7) / 8;
+                }
+            }
+            var prefix = new int[positionCount][];
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                prefix[pi] = new int[valueCount + 1];
+                for (int v = 0; v < valueCount; v++)
+                    prefix[pi][v + 1] = prefix[pi][v] + CountAt(shapes[shapeIds[v]], pi);
+            }
+            meta.PosPrefix = prefix;
+            return meta;
+        }
+
+        MapListMeta BuildMapList(TblBinColumn c)
+        {
+            int countsStart = c.Offset + 23;
+            byte cw = Data[c.Offset + 22];
+            int totalKeys = (int)ReadU32(Data, c.Offset + 18);
+            var shapeStarts = new int[c.Count];
+            var keyStarts = new int[c.Count];
+            var valStarts = new int[c.Count];
+            int ci = 0, keyLeaf = 0, valLeaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                shapeStarts[r] = ci;
+                keyStarts[r] = keyLeaf;
+                valStarts[r] = valLeaf;
+                int ec = ReadCountAt(countsStart, ref ci, cw);
+                keyLeaf += ec;
+                for (int e = 0; e < ec; e++) valLeaf += ReadCountAt(countsStart, ref ci, cw);
+            }
+            int keyStart = countsStart + (ci * cw + 7) / 8;
+            int valStart = keyStart + (totalKeys * Data[c.Offset + 8] + 7) / 8;
+            return new MapListMeta { ShapeStarts = shapeStarts, KeyStarts = keyStarts, ValStarts = valStarts, KeyStart = keyStart, ValStart = valStart };
+        }
+
+        MapMeta BuildMap(TblBinColumn c, int arity)
+        {
+            int countsStart = c.Offset + 19;
+            byte cw = Data[c.Offset + 18];
+            int totalKeys = (int)ReadU32(Data, c.Offset + 18 - 0);
+            // totalKeys 在 +18..+21 与 count_width 重叠，实际由计数和推导
+            totalKeys = 0;
+            var shapeStarts = new int[c.Count];
+            var keyStarts = new int[c.Count];
+            var valStarts = new int[c.Count];
+            int ci = 0, keyLeaf = 0, valLeaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                shapeStarts[r] = ci;
+                keyStarts[r] = keyLeaf;
+                valStarts[r] = valLeaf;
+                int ec = ReadCountAt(countsStart, ref ci, cw);
+                keyLeaf += ec;
+                valLeaf += ec * arity;
+                totalKeys += ec;
+            }
+            int keyStart = countsStart + (ci * cw + 7) / 8;
+            int valStart = keyStart + (totalKeys * Data[c.Offset + 8] + 7) / 8;
+            return new MapMeta { ShapeStarts = shapeStarts, KeyStarts = keyStarts, ValStarts = valStarts, KeyStart = keyStart, ValStart = valStart, Arity = arity };
+        }
+
+        ListMapMeta BuildListMap(TblBinColumn c)
+        {
+            int countsStart = c.Offset + 19;
+            byte cw = Data[c.Offset + 18];
+            var shapeStarts = new int[c.Count];
+            var keyStarts = new int[c.Count];
+            var valStarts = new int[c.Count];
+            int ci = 0, keyLeaf = 0, valLeaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                shapeStarts[r] = ci;
+                keyStarts[r] = keyLeaf;
+                valStarts[r] = valLeaf;
+                int mc = ReadCountAt(countsStart, ref ci, cw);
+                for (int m = 0; m < mc; m++)
+                {
+                    int ec = ReadCountAt(countsStart, ref ci, cw);
+                    keyLeaf += ec;
+                    valLeaf += ec;
+                }
+            }
+            int keyStart = countsStart + (ci * cw + 7) / 8;
+            int valStart = keyStart + (keyLeaf * Data[c.Offset + 8] + 7) / 8;
+            return new ListMapMeta { ShapeStarts = shapeStarts, KeyStarts = keyStarts, ValStarts = valStarts, KeyStart = keyStart, ValStart = valStart };
+        }
+
+        MapMapMeta BuildMapMap(TblBinColumn c)
+        {
+            int countsStart = c.Offset + 28;
+            byte cw = Data[c.Offset + 27];
+            var shapeStarts = new int[c.Count];
+            var outerStarts = new int[c.Count];
+            var innerStarts = new int[c.Count];
+            var valStarts = new int[c.Count];
+            int ci = 0, outerLeaf = 0, innerLeaf = 0, valLeaf = 0;
+            for (int r = 0; r < c.Count; r++)
+            {
+                shapeStarts[r] = ci;
+                outerStarts[r] = outerLeaf;
+                innerStarts[r] = innerLeaf;
+                valStarts[r] = valLeaf;
+                int oc = ReadCountAt(countsStart, ref ci, cw);
+                outerLeaf += oc;
+                for (int o = 0; o < oc; o++)
+                {
+                    int ic = ReadCountAt(countsStart, ref ci, cw);
+                    innerLeaf += ic;
+                    valLeaf += ic;
+                }
+            }
+            int outerStart = countsStart + (ci * cw + 7) / 8;
+            int innerStart = outerStart + (outerLeaf * Data[c.Offset + 8] + 7) / 8;
+            int valStart = innerStart + (innerLeaf * Data[c.Offset + 17] + 7) / 8;
+            return new MapMapMeta { ShapeStarts = shapeStarts, OuterStarts = outerStarts, InnerStarts = innerStarts, ValStarts = valStarts, OuterStart = outerStart, InnerStart = innerStart, ValStart = valStart };
         }
 
         static void AddLeaves(int[] shape, int[] totalLeaves)
@@ -547,6 +747,12 @@ namespace {{NAMESPACE}}
             int rr;
             Resolve(col, row, out var c, out rr);
             row = rr;
+            if (c.Count < RowCount)
+            {
+                if (c.StrCache == null) c.StrCache = new string[c.Count];
+                var hit = c.StrCache[row];
+                if (hit != null) return hit;
+            }
             if (c.Tag == TagStrPacked)
             {
                 if (c.StrOffsets == null)
@@ -563,13 +769,17 @@ namespace {{NAMESPACE}}
                 }
                 int startP = c.StrOffsets[row];
                 int endP = c.StrOffsets[row + 1];
-                return Encoding.UTF8.GetString(Data, c.StrBlob + startP, endP - startP);
+                var value = Encoding.UTF8.GetString(Data, c.StrBlob + startP, endP - startP);
+                if (c.StrCache != null) c.StrCache[row] = value;
+                return value;
             }
             int offsets = c.Offset;
             int blob = c.Offset + (c.Count + 1) * 4;
             int start = ReadI32(Data, offsets + row * 4);
             int end = ReadI32(Data, offsets + (row + 1) * 4);
-            return Encoding.UTF8.GetString(Data, blob + start, end - start);
+            var value2 = Encoding.UTF8.GetString(Data, blob + start, end - start);
+            if (c.StrCache != null) c.StrCache[row] = value2;
+            return value2;
         }
 
 #if !TBLBIN_NO_SPAN
@@ -608,20 +818,11 @@ namespace {{NAMESPACE}}
             row = rr;
             if (c.Tag != TagNum1I32 && c.Tag != TagNum1I64)
                 throw new InvalidOperationException("该列不是一维数值列表");
-            int countsStart = c.Offset + 14;
-            byte countWidth = Data[c.Offset + 13];
-            int countIndex = 0;
-            int leaf = 0;
-            int count = 0;
-            for (int r = 0; r < c.Count; r++)
-            {
-                int n = ReadCountAt(countsStart, ref countIndex, countWidth);
-                if (r < row) leaf += n;
-                else if (r == row) count = n;
-            }
-            int packedStart = countsStart + (countIndex * countWidth + 7) / 8;
+            if (c.Num1 == null) c.Num1 = BuildNum1(c);
+            int count = c.Num1.Starts[row + 1] - c.Num1.Starts[row];
+            int leaf = c.Num1.Starts[row];
             var outList = new List<T>(count);
-            for (int i = 0; i < count; i++) outList.Add(conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart)));
+            for (int i = 0; i < count; i++) outList.Add(conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, c.Num1.PackedStart)));
             return outList;
         }
 
@@ -632,27 +833,14 @@ namespace {{NAMESPACE}}
             row = rr;
             if (c.Tag != TagNum2I32 && c.Tag != TagNum2I64)
                 throw new InvalidOperationException("该列不是二维数值列表");
-            int countsStart = c.Offset + 14;
+            if (c.Num2 == null) c.Num2 = BuildNum2(c);
+            int shapePos = c.Num2.ShapeStarts[row];
             byte countWidth = Data[c.Offset + 13];
-            int countIndex = 0;
-            int leaf = 0;
-            int[] targetShape = Array.Empty<int>();
-            for (int r = 0; r < c.Count; r++)
-            {
-                int outN = ReadCountAt(countsStart, ref countIndex, countWidth);
-                var rowShape = new int[outN];
-                int rowLeaves = 0;
-                for (int o = 0; o < outN; o++)
-                {
-                    int ic = ReadCountAt(countsStart, ref countIndex, countWidth);
-                    rowShape[o] = ic;
-                    rowLeaves += ic;
-                }
-                if (r < row) leaf += rowLeaves;
-                else if (r == row) targetShape = rowShape;
-            }
-            int packedStart = countsStart + (countIndex * countWidth + 7) / 8;
-            var shape = targetShape;
+            int outN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+            var shape = new int[outN];
+            for (int o = 0; o < outN; o++) shape[o] = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+            int leaf = c.Num2.Starts[row];
+            int packedStart = c.Num2.PackedStart;
             var outer = new List<List<T>>(shape.Length);
             for (int o = 0; o < shape.Length; o++)
             {
@@ -672,44 +860,28 @@ namespace {{NAMESPACE}}
             row = rr;
             if (c.Tag != TagMapListNum)
                 throw new InvalidOperationException("该列不是数值 Map<List>");
+            if (c.MapList == null) c.MapList = BuildMapList(c);
+            var meta = c.MapList;
+            int countsStart = c.Offset + 23;
+            byte cw = Data[c.Offset + 22];
+            int shapePos = meta.ShapeStarts[row];
+            int ec = ReadCountAt(countsStart, ref shapePos, cw);
+            var counts = new int[ec];
+            for (int e = 0; e < ec; e++) counts[e] = ReadCountAt(countsStart, ref shapePos, cw);
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
             long valBase = ReadI64(Data, c.Offset + 9);
             byte valWidth = Data[c.Offset + 17];
-            int totalKeys = (int)ReadU32(Data, c.Offset + 18);
-            int countsStart = c.Offset + 23;
-            byte countWidth = Data[c.Offset + 22];
-            int countIndex = 0;
-            int keyLeaf = 0, valLeaf = 0;
-            int entries = 0;
-            int[] targetCounts = Array.Empty<int>();
-            for (int r = 0; r < c.Count; r++)
-            {
-                int ec = ReadCountAt(countsStart, ref countIndex, countWidth);
-                var countsRow = new int[ec];
-                int rowVals = 0;
-                for (int e = 0; e < ec; e++)
-                {
-                    int ic = ReadCountAt(countsStart, ref countIndex, countWidth);
-                    countsRow[e] = ic;
-                    rowVals += ic;
-                }
-                if (r < row) { keyLeaf += ec; valLeaf += rowVals; }
-                else if (r == row) { entries = ec; targetCounts = countsRow; }
-            }
-            int keyStart = countsStart + (countIndex * countWidth + 7) / 8;
-            var counts = targetCounts;
-            int valStart = keyStart + (totalKeys * keyWidth + 7) / 8;
+            int keyLeaf = meta.KeyStarts[row];
+            int valLeaf = meta.ValStarts[row];
             var map = new Dictionary<TK, List<TV>>();
-            for (int e = 0; e < entries; e++)
+            for (int e = 0; e < ec; e++)
             {
-                long kb = keyBase + (long)ReadPackedBits(Data, keyStart, keyLeaf, keyWidth);
-                keyLeaf++;
+                long kb = keyBase + (long)ReadPackedBits(Data, meta.KeyStart, keyLeaf++, keyWidth);
                 var list = new List<TV>(counts[e]);
                 for (int i = 0; i < counts[e]; i++)
                 {
-                    long vb = valBase + (long)ReadPackedBits(Data, valStart, valLeaf, valWidth);
-                    valLeaf++;
+                    long vb = valBase + (long)ReadPackedBits(Data, meta.ValStart, valLeaf++, valWidth);
                     list.Add(valConv(vb));
                 }
                 map[keyConv(kb)] = list;
@@ -733,18 +905,10 @@ namespace {{NAMESPACE}}
         void ReadCountedRow(TblBinColumn c, int row, int leavesPerItem,
             out int count, out int leaf, out int packedStart)
         {
-            int countsStart = c.Offset + 14;
-            byte countWidth = Data[c.Offset + 13];
-            int countIndex = 0;
-            leaf = 0;
-            count = 0;
-            for (int r = 0; r < c.Count; r++)
-            {
-                int n = ReadCountAt(countsStart, ref countIndex, countWidth);
-                if (r < row) leaf += n * leavesPerItem;
-                else if (r == row) count = n;
-            }
-            packedStart = countsStart + (countIndex * countWidth + 7) / 8;
+            if (c.Num1 == null) c.Num1 = BuildNum1(c);
+            count = c.Num1.Starts[row + 1] - c.Num1.Starts[row];
+            leaf = c.Num1.Starts[row] * leavesPerItem;
+            packedStart = c.Num1.PackedStart;
         }
 
         public Tuple2<T1, T2> GetTuple2<T1, T2>(int col, int row,
@@ -847,23 +1011,14 @@ namespace {{NAMESPACE}}
         void ReadMapRow(TblBinColumn c, int row, int valueArity,
             out int entries, out int keyLeaf, out int valLeaf, out int keyStart, out int valStart)
         {
-            int countsStart = c.Offset + 19;
-            byte countWidth = Data[c.Offset + 18];
-            int countIndex = 0;
-            keyLeaf = 0;
-            valLeaf = 0;
-            entries = 0;
-            int totalKeys = 0;
-            for (int r = 0; r < c.Count; r++)
-            {
-                int ec = ReadCountAt(countsStart, ref countIndex, countWidth);
-                totalKeys += ec;
-                if (r < row) { keyLeaf += ec; valLeaf += ec * valueArity; }
-                else if (r == row) entries = ec;
-            }
-            keyStart = countsStart + (countIndex * countWidth + 7) / 8;
-            int keyWidth = Data[c.Offset + 8];
-            valStart = keyStart + (totalKeys * keyWidth + 7) / 8;
+            if (c.Map == null || c.Map.Arity != valueArity) c.Map = BuildMap(c, valueArity);
+            var meta = c.Map;
+            int shapePos = meta.ShapeStarts[row];
+            entries = ReadCountAt(c.Offset + 19, ref shapePos, Data[c.Offset + 18]);
+            keyLeaf = meta.KeyStarts[row];
+            valLeaf = meta.ValStarts[row];
+            keyStart = meta.KeyStart;
+            valStart = meta.ValStart;
         }
 
         public Dictionary<TK, TV> GetMap<TK, TV>(int col, int row,
@@ -967,40 +1122,28 @@ namespace {{NAMESPACE}}
             Resolve(col, row, out var c, out rr);
             row = rr;
             if (c.Tag != TagListMapNum) throw new InvalidOperationException("该列不是数值 List<Map>");
+            if (c.ListMap == null) c.ListMap = BuildListMap(c);
+            var meta = c.ListMap;
+            int countsStart = c.Offset + 19;
+            byte cw = Data[c.Offset + 18];
+            int shapePos = meta.ShapeStarts[row];
+            int mapCount = ReadCountAt(countsStart, ref shapePos, cw);
+            var counts = new int[mapCount];
+            for (int m = 0; m < mapCount; m++) counts[m] = ReadCountAt(countsStart, ref shapePos, cw);
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
             long valBase = ReadI64(Data, c.Offset + 9);
             byte valWidth = Data[c.Offset + 17];
-            int countsStart = c.Offset + 19;
-            byte countWidth = Data[c.Offset + 18];
-            int countIndex = 0;
-            int keyLeaf = 0, valLeaf = 0, totalKeys = 0, mapCount = 0;
-            int[] targetCounts = Array.Empty<int>();
-            for (int r = 0; r < c.Count; r++)
-            {
-                int mc = ReadCountAt(countsStart, ref countIndex, countWidth);
-                var rc = new int[mc];
-                int rowEntries = 0;
-                for (int m = 0; m < mc; m++)
-                {
-                    int ec = ReadCountAt(countsStart, ref countIndex, countWidth);
-                    rc[m] = ec;
-                    rowEntries += ec;
-                }
-                totalKeys += rowEntries;
-                if (r < row) { keyLeaf += rowEntries; valLeaf += rowEntries; }
-                else if (r == row) { mapCount = mc; targetCounts = rc; }
-            }
-            int keyStart = countsStart + (countIndex * countWidth + 7) / 8;
-            int valStart = keyStart + (totalKeys * keyWidth + 7) / 8;
+            int keyLeaf = meta.KeyStarts[row];
+            int valLeaf = meta.ValStarts[row];
             var result = new List<Dictionary<TK, TV>>(mapCount);
             for (int m = 0; m < mapCount; m++)
             {
                 var map = new Dictionary<TK, TV>();
-                for (int e = 0; e < targetCounts[m]; e++)
+                for (int e = 0; e < counts[m]; e++)
                 {
-                    long k = keyBase + (long)ReadPackedBits(Data, keyStart, keyLeaf++, keyWidth);
-                    long v = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                    long k = keyBase + (long)ReadPackedBits(Data, meta.KeyStart, keyLeaf++, keyWidth);
+                    long v = valBase + (long)ReadPackedBits(Data, meta.ValStart, valLeaf++, valWidth);
                     map[keyConv(k)] = valConv(v);
                 }
                 result.Add(map);
@@ -1015,46 +1158,32 @@ namespace {{NAMESPACE}}
             Resolve(col, row, out var c, out rr);
             row = rr;
             if (c.Tag != TagMapMapNum) throw new InvalidOperationException("该列不是数值 Map<Map>");
+            if (c.MapMap == null) c.MapMap = BuildMapMap(c);
+            var meta = c.MapMap;
+            int countsStart = c.Offset + 28;
+            byte cw = Data[c.Offset + 27];
+            int shapePos = meta.ShapeStarts[row];
+            int outerCount = ReadCountAt(countsStart, ref shapePos, cw);
+            var counts = new int[outerCount];
+            for (int o = 0; o < outerCount; o++) counts[o] = ReadCountAt(countsStart, ref shapePos, cw);
             long outerBase = ReadI64(Data, c.Offset);
             byte outerWidth = Data[c.Offset + 8];
             long innerBase = ReadI64(Data, c.Offset + 9);
             byte innerWidth = Data[c.Offset + 17];
             long valBase = ReadI64(Data, c.Offset + 18);
             byte valWidth = Data[c.Offset + 26];
-            int countsStart = c.Offset + 28;
-            byte countWidth = Data[c.Offset + 27];
-            int countIndex = 0;
-            int outerLeaf = 0, innerLeaf = 0, valLeaf = 0;
-            int totalOuter = 0, totalInner = 0, outerCount = 0;
-            int[] targetCounts = Array.Empty<int>();
-            for (int r = 0; r < c.Count; r++)
-            {
-                int oc = ReadCountAt(countsStart, ref countIndex, countWidth);
-                var rc = new int[oc];
-                int rowInner = 0;
-                for (int o = 0; o < oc; o++)
-                {
-                    int ic = ReadCountAt(countsStart, ref countIndex, countWidth);
-                    rc[o] = ic;
-                    rowInner += ic;
-                }
-                totalOuter += oc;
-                totalInner += rowInner;
-                if (r < row) { outerLeaf += oc; innerLeaf += rowInner; valLeaf += rowInner; }
-                else if (r == row) { outerCount = oc; targetCounts = rc; }
-            }
-            int outerStart = countsStart + (countIndex * countWidth + 7) / 8;
-            int innerStart = outerStart + (totalOuter * outerWidth + 7) / 8;
-            int valStart = innerStart + (totalInner * innerWidth + 7) / 8;
+            int outerLeaf = meta.OuterStarts[row];
+            int innerLeaf = meta.InnerStarts[row];
+            int valLeaf = meta.ValStarts[row];
             var result = new Dictionary<TK1, Dictionary<TK2, TV>>();
             for (int o = 0; o < outerCount; o++)
             {
-                long ok = outerBase + (long)ReadPackedBits(Data, outerStart, outerLeaf++, outerWidth);
+                long ok = outerBase + (long)ReadPackedBits(Data, meta.OuterStart, outerLeaf++, outerWidth);
                 var inner = new Dictionary<TK2, TV>();
-                for (int i = 0; i < targetCounts[o]; i++)
+                for (int i = 0; i < counts[o]; i++)
                 {
-                    long ik = innerBase + (long)ReadPackedBits(Data, innerStart, innerLeaf++, innerWidth);
-                    long v = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                    long ik = innerBase + (long)ReadPackedBits(Data, meta.InnerStart, innerLeaf++, innerWidth);
+                    long v = valBase + (long)ReadPackedBits(Data, meta.ValStart, valLeaf++, valWidth);
                     inner[innerConv(ik)] = valConv(v);
                 }
                 result[outerConv(ok)] = inner;
