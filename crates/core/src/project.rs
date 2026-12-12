@@ -764,7 +764,7 @@ fn load_tbl_group(name: &str, dir: &Path) -> Result<Group> {
 /// - schema 有 section、workbook 没有同名 sheet：`issues = Some` 时跳过并记警告
 ///   （启动加载：策划删了 sheet，不能拖垮整个 Project）；`None` 时报错（手动重载，需人处理）。
 /// - section 的类型决定 sheet 怎么读（table 4 行表头 / constant、enum 1 行表头）；
-/// - workbook 里有、manifest 里没有的 sheet → 忽略（策划的私有 sheet，P3 才变成"托管节点"）；
+/// - workbook 里有、manifest 里没有的 sheet → 结构可识别的自动登记为节点，其余视为策划私有 sheet 忽略；
 /// - Table 的字段 / 类型 / export / desc 全部从 4 行表头读，manifest 不提供。
 pub(crate) fn load_xlsx_group(
     name: &str,

@@ -34,7 +34,7 @@ Slint 和 Web 是两套完全不同的 UI 机制。旧 Slint 源码里大量写�
 | Toolbar | 撤销/重做、保存/重新加载、当前项目 + 脏标记 | 固定 32px 横条，按钮禁用态跟随状态 |
 | TreeSection | 项目 → 组 → 节点三层；展开/收起、搜索、过滤、新建项目、排序 | 宽 240px（可拖，最小 220），节点列表独立滚动；搜索支持名称 / 拼音首字母 / 英文词首字母、多关键词 AND、命中路径自动展开、字面高亮、结果计数与空态；项目行悬停显示元数据 ID |
 | GridSection | 表名/行列数、表级动作、公式栏、表格、选区状态 | 纵向五段：Header 24 / Ribbon 24 / Formula 26 / Grid 自适应 / Status 20 |
-| BottomPanel | 日志（级别过滤、清空）与 Excel 文件两个 tab | 默认 120px（可拖，最小 40），两个 pane 切换 |
+| BottomPanel | 日志（级别过滤、清空）与问题两个 tab | 默认 120px（可拖，最小 40），两个 pane 切换 |
 | 分隔线 | 左右、上下两处可拖 | 4px，`pointerdown + pointermove`，不持久化 |
 
 字体走 Web 的常规做法：`-apple-system / Segoe UI Variable / Segoe UI` 打头，CJK 依次回退

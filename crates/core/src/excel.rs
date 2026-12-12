@@ -6,7 +6,7 @@
 //! - 表头锁定：开 sheet protection，数据区用 `unprotect_range` 整段解锁；允许调整行高列宽、插入行
 //! - 不带密码：防手滑而非防恶意
 //! - 回读：[`import_xlsx_into_group`] 把策划改完的 xlsx 解析成 [`GroupPatch`]，调用方负责 apply。
-//!   严格 header 校验：表头 / sheet 名 / 列数任一不对 → 整次拒绝（@docs/02-核心功能.md §20）。
+//!   sheet 名集合 / Constant / Enum 表头严格校验；Table 4 行表头就是结构真相源，可更新已有节点的字段结构（@docs/02-核心功能.md §20）。
 //!
 //! 行结构（与 .tbl 文本顺序一致，@01-tbl系统.md / tbl.rs::serialize_table）：
 //! - Table：4 行表头（desc / export / type / field），数据从第 5 行开始

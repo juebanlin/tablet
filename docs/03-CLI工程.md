@@ -32,7 +32,7 @@ tablet/
     │   │   ├── validate/       ← cell / row / schema / project 四层验证
     │   │   ├── template/       ← 项目模板（TemplateSource / Builtin / Local / instantiate）
     │   │   ├── export/         ← JSON / XML / Java / Go / Lua
-    │   │   └── excel.rs        ← xlsx 严格互转（CLI / GUI 导入导出 / 映射共用）
+    │   │   └── excel.rs        ← xlsx 互转（CLI / GUI 导入导出 / 映射共用）
     │   ├── templates/          ← Java/Go/Lua 模板源（生成代码用）
     │   └── schemas/            ← 内置 .tblschema（include_str! 嵌入；@02 项目模板 / @08 测试驱动共用）
     │
@@ -103,9 +103,9 @@ game-config/
 
 ## 3. Group 与 Excel 的对应关系
 
-- 一个**文件夹** = 一个 **Group** = 一个 **Excel 文件**
-- 文件夹内每个 `.tbl` 文件 = 一个 **Table / Constant / Enum** = Excel 中的一个 tab
-- 组以 xlsx 存储 / Excel 导出时，整个 Group 生成一个 xlsx，每个配置项对应一个 sheet（详见 @06）
+- Tbl 组：一个**目录** = 一个 Group；目录内每个 `.tbl` 文件 = 一个 Table / Constant / Enum。
+- Xlsx 组：`config/<group>.xlsx` **一个文件** = 一个 Group；每个 sheet = 一个节点。
+- Excel 导出时，整个 Group 生成一个 xlsx，每个节点对应一个 sheet（详见 @06）。
 
 Group 名仅在工具内部使用，不进生成代码路径，因此允许中文（@01.8.1、@02.1）。
 
