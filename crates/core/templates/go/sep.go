@@ -37,8 +37,11 @@ type SepConfig struct {
 	MapListItem  string
 	MapListEntry string
 
-	ListListList string
-	ListListItem string
+	ListListList       string
+	ListListItem       string
+	ListListListOuter  string
+	ListListListMiddle string
+	ListListListItem   string
 
 	ListMapList  string
 	ListMapEntry string
@@ -82,6 +85,9 @@ func (s *SepConfig) fillDefaults() {
 	defaultStr(&s.MapListEntry, ";")
 	defaultStr(&s.ListListList, ";")
 	defaultStr(&s.ListListItem, ",")
+	defaultStr(&s.ListListListOuter, ";")
+	defaultStr(&s.ListListListMiddle, ":")
+	defaultStr(&s.ListListListItem, ",")
 	defaultStr(&s.ListMapList, ";")
 	defaultStr(&s.ListMapEntry, ",")
 	defaultStr(&s.ListMapKv, ":")
@@ -128,8 +134,11 @@ func sepFromJSONMap(m map[string]string) SepConfig {
 		MapListKv:       m["map_list_kv"],
 		MapListItem:     m["map_list_item"],
 		MapListEntry:    m["map_list_entry"],
-		ListListList:    m["list_list_list"],
-		ListListItem:    m["list_list_item"],
+		ListListList:       m["list_list_list"],
+		ListListItem:       m["list_list_item"],
+		ListListListOuter:  m["list_list_list_outer"],
+		ListListListMiddle: m["list_list_list_middle"],
+		ListListListItem:   m["list_list_list_item"],
 		ListMapList:     m["list_map_list"],
 		ListMapEntry:    m["list_map_entry"],
 		ListMapKv:       m["list_map_kv"],

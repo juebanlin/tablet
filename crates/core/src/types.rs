@@ -225,6 +225,8 @@ pub enum Paradigm {
     MapList,
     /// 二维列表 `List<List<T>>`：外层用 List_List.list，内层用 List_List.item。
     ListList,
+    /// 三层列表 `List<List<List<T>>>`：固定三层，叶子只能是基础标量。
+    ListListList,
     /// 数组对象 `List<Map<K,V>>`：List_Map.list / entry / kv。
     ListMap,
     /// 嵌套字典 `Map<K,Map<K2,V>>`：Map_Map.kv / entry / inner_kv / inner_entry。
@@ -238,7 +240,7 @@ impl Paradigm {
         use Paradigm::*;
         // 顺序即 UI 类型选择器的展示顺序：List 家族挨着放，Map 家族随后。
         &[Base, Tuple2, Tuple3, Tuple4,
-          List, ListList, ListMap, ListTuple2, ListTuple3, ListTuple4,
+          List, ListList, ListListList, ListMap, ListTuple2, ListTuple3, ListTuple4,
           Set, Map,
           MapTuple2, MapTuple3, MapTuple4, MapList, MapMap,
           Ref]
@@ -248,7 +250,7 @@ impl Paradigm {
     pub fn all_data() -> &'static [Paradigm] {
         use Paradigm::*;
         &[Base, Tuple2, Tuple3, Tuple4,
-          List, ListList, ListMap, ListTuple2, ListTuple3, ListTuple4,
+          List, ListList, ListListList, ListMap, ListTuple2, ListTuple3, ListTuple4,
           Set, Map,
           MapTuple2, MapTuple3, MapTuple4, MapList, MapMap]
     }
@@ -270,6 +272,7 @@ impl Paradigm {
             Paradigm::MapTuple4 => "Map<_,Tuple4<_,_,_,_>>",
             Paradigm::MapList => "Map<_,List<_>>",
             Paradigm::ListList => "List<List<_>>",
+            Paradigm::ListListList => "List<List<List<_>>>",
             Paradigm::ListMap => "List<Map<_,_>>",
             Paradigm::MapMap => "Map<_,Map<_,_>>",
             Paradigm::Ref => "引用 @Xxx",
@@ -291,7 +294,7 @@ impl Paradigm {
             Paradigm::MapTuple3 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false)],
             Paradigm::MapTuple4 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false)],
             Paradigm::MapList => vec![ParamSlot::new("K", true), ParamSlot::new("元素", false)],
-            Paradigm::ListList => vec![ParamSlot::new("元素", false)],
+            Paradigm::ListList | Paradigm::ListListList => vec![ParamSlot::new("元素", false)],
             Paradigm::ListMap => vec![ParamSlot::new("K", true), ParamSlot::new("V", false)],
             Paradigm::MapMap => vec![ParamSlot::new("K", true), ParamSlot::new("K2", true), ParamSlot::new("V", false)],
             Paradigm::Ref => vec![],
@@ -330,11 +333,14 @@ impl TblType {
 
     pub fn parse(s: &str) -> Option<Self> {
         let tt = Self::parse_inner(s)?;
-        // txt / date 仅允许独立列（Paradigm::Base），禁止嵌套在复合类型中。
+        // txt 仅允许独立列；date 只额外允许作为三层列表的叶子（底层按 long 处理）。
         if tt.paradigm != Paradigm::Base && tt.paradigm != Paradigm::Ref {
-            if tt.params.iter().any(|p| matches!(p, TypeParam::Base(BaseType::Txt | BaseType::Date))) {
-                return None;
-            }
+            let bad = tt.params.iter().any(|p| match p {
+                TypeParam::Base(BaseType::Txt) => true,
+                TypeParam::Base(BaseType::Date) => tt.paradigm != Paradigm::ListListList,
+                _ => false,
+            });
+            if bad { return None; }
         }
         Some(tt)
     }
@@ -374,6 +380,11 @@ impl TblType {
         if let Some(inner) = strip_wrapper(s, "List<Tuple4<", ">>") {
             let params = parse_type_params(inner)?;
             if params.len() == 4 { return Some(TblType { paradigm: Paradigm::ListTuple4, params, ref_name: None }); }
+        }
+        // 三层列表必须放在二维与通用 List<> 之前；叶子只允许基础标量。
+        if let Some(inner) = strip_wrapper(s, "List<List<List<", ">>>") {
+            let param = parse_scalar_param(inner)?;
+            return Some(TblType { paradigm: Paradigm::ListListList, params: vec![param], ref_name: None });
         }
         // 二维列表必须放在 List<...> 之前：List<List<int>> 也会命中通用 List<>。
         if let Some(inner) = strip_wrapper(s, "List<List<", ">>") {
@@ -465,6 +476,7 @@ impl TblType {
             Paradigm::MapTuple4 => format!("Map<{},Tuple4<{},{},{},{}>>", p[0], p[1], p[2], p[3], p[4]),
             Paradigm::MapList => format!("Map<{},List<{}>>", p[0], p[1]),
             Paradigm::ListList => format!("List<List<{}>>", p[0]),
+            Paradigm::ListListList => format!("List<List<List<{}>>>", p[0]),
             Paradigm::ListMap => format!("List<Map<{},{}>>", p[0], p[1]),
             Paradigm::MapMap => format!("Map<{},Map<{},{}>>", p[0], p[1], p[2]),
             Paradigm::Ref => format!("@{}", self.ref_name.as_deref().unwrap_or("")),
@@ -498,6 +510,7 @@ impl TblType {
             Paradigm::MapTuple4 => format!("Map<{},Tuple4<{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4])),
             Paradigm::MapList => format!("Map<{},List<{}>>", j(&p[0]), j(&p[1])),
             Paradigm::ListList => format!("List<List<{}>>", j(&p[0])),
+            Paradigm::ListListList => format!("List<List<List<{}>>>", j(&p[0])),
             Paradigm::ListMap => format!("List<Map<{},{}>>", j(&p[0]), j(&p[1])),
             Paradigm::MapMap => format!("Map<{},Map<{},{}>>", j(&p[0]), j(&p[1]), j(&p[2])),
             // 默认按 table ref 处理 → int；enum ref 由导出层根据被引用项 mode 改为 XxxEnum
@@ -529,6 +542,7 @@ impl TblType {
             Paradigm::MapTuple4 => format!("map[{}][4]{}", g(&p[0]), g(&p[1])),
             Paradigm::MapList => format!("map[{}][]{}", g(&p[0]), g(&p[1])),
             Paradigm::ListList => format!("[][]{}", g(&p[0])),
+            Paradigm::ListListList => format!("[][][]{}", g(&p[0])),
             Paradigm::ListMap => format!("[]map[{}]{}", g(&p[0]), g(&p[1])),
             Paradigm::MapMap => format!("map[{}]map[{}]{}", g(&p[0]), g(&p[1]), g(&p[2])),
             Paradigm::Ref => "int32".to_string(),
@@ -555,6 +569,10 @@ impl TblType {
             Paradigm::ListList => {
                 let inner = format!("{{{}, ...}}", lua(&p[0]));
                 format!("{{{}, ...}}", inner)
+            }
+            Paradigm::ListListList => {
+                let leaf = format!("{{{}, ...}}", lua(&p[0]));
+                format!("{{{{{}, ...}}, ...}}", leaf)
             }
             Paradigm::ListMap => {
                 let map = format!("{{k={}, ...}}", lua(&p[1]));
@@ -630,6 +648,11 @@ impl TblType {
             Paradigm::ListList => format!("{}{}{}{}{}{}{}",
                 v(&p[0], 0), sep.list_list.item, v(&p[0], 1), sep.list_list.list,
                 v(&p[0], 2), sep.list_list.item, v(&p[0], 3)),
+            Paradigm::ListListList => format!("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+                v(&p[0], 0), sep.list_list_list.item, v(&p[0], 1), sep.list_list_list.middle,
+                v(&p[0], 2), sep.list_list_list.item, v(&p[0], 3), sep.list_list_list.list,
+                v(&p[0], 4), sep.list_list_list.item, v(&p[0], 5), sep.list_list_list.middle,
+                v(&p[0], 6), sep.list_list_list.item, v(&p[0], 7)),
             Paradigm::ListMap => format!("{}{}{}{}{}{}{}{}{}{}{}",
                 k(&p[0], 0), sep.list_map.kv, v(&p[1], 0), sep.list_map.entry,
                 k(&p[0], 1), sep.list_map.kv, v(&p[1], 1), sep.list_map.list,
@@ -672,6 +695,10 @@ impl TblType {
             Paradigm::MapTuple4 => validate_map_tuple(value, &p[0], &p[1..5], &sep.map_tuple4.entry, &sep.map_tuple4.kv, &sep.map_tuple4.tuple),
             Paradigm::MapList => validate_map_list(value, &p[0], &p[1], &sep.map_list.entry, &sep.map_list.kv, &sep.map_list.item),
             Paradigm::ListList => validate_list_list(value, &p[0], &sep.list_list.list, &sep.list_list.item),
+            Paradigm::ListListList => validate_list_list_list(
+                value, &p[0],
+                &sep.list_list_list.list, &sep.list_list_list.middle, &sep.list_list_list.item,
+            ),
             Paradigm::ListMap => validate_list_map(value, &p[0], &p[1], &sep.list_map.list, &sep.list_map.entry, &sep.list_map.kv),
             Paradigm::MapMap => validate_map_map(value, &p[0], &p[1], &p[2],
                 &sep.map_map.entry, &sep.map_map.kv, &sep.map_map.inner_entry, &sep.map_map.inner_kv),
@@ -737,6 +764,15 @@ impl TblType {
             Paradigm::ListList => {
                 for outer in value.split(&sep.list_list.list) {
                     for item in outer.split(&sep.list_list.item) { push_ref(&mut out, &p[0], item); }
+                }
+            }
+            Paradigm::ListListList => {
+                for block in value.split(&sep.list_list_list.list) {
+                    for row in block.split(&sep.list_list_list.middle) {
+                        for item in row.split(&sep.list_list_list.item) {
+                            push_ref(&mut out, &p[0], item);
+                        }
+                    }
                 }
             }
             Paradigm::ListMap => {
@@ -905,6 +941,28 @@ fn validate_list_list(value: &str, elem: &TypeParam, list_sep: &str, item_sep: &
     None
 }
 
+/// `List<List<List<T>>>`：外层 list_sep，中层 middle_sep，内层 item_sep；每层都不能为空。
+fn validate_list_list_list(
+    value: &str,
+    elem: &TypeParam,
+    list_sep: &str,
+    middle_sep: &str,
+    item_sep: &str,
+) -> Option<&'static str> {
+    for block in value.split(list_sep) {
+        let block = block.trim();
+        if block.is_empty() { return Some("含有空列表"); }
+        for row in block.split(middle_sep) {
+            let row = row.trim();
+            if row.is_empty() { return Some("含有空列表"); }
+            for item in row.split(item_sep) {
+                if let Some(err) = validate_elem(item, elem) { return Some(err); }
+            }
+        }
+    }
+    None
+}
+
 /// `List<Map<K,V>>`：外层 list_sep，条目 entry_sep，kv kv_sep；每段都不能为空。
 fn validate_list_map(value: &str, key: &TypeParam, val: &TypeParam, list_sep: &str, entry_sep: &str, kv_sep: &str) -> Option<&'static str> {
     for item in value.split(list_sep) {
@@ -1046,6 +1104,8 @@ pub struct SeparatorsSection {
     pub map_list: MapListSep,
     #[serde(default, rename = "List_List")]
     pub list_list: ListListSep,
+    #[serde(default, rename = "List_List_List")]
+    pub list_list_list: List3Sep,
     #[serde(default, rename = "List_Map")]
     pub list_map: ListMapSep,
     #[serde(default, rename = "Map_Map")]
@@ -1092,6 +1152,19 @@ pub struct ListListSep {
     #[serde(default = "default_semicolon")]
     pub list: String,
     /// 内层列表元素之间的分隔符（如 `1,2;3,4` 的 `,`）
+    #[serde(default = "default_comma")]
+    pub item: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct List3Sep {
+    /// 最外层列表元素之间的分隔符（如 `1,2:3,4;5,6:7,8` 的 `;`）
+    #[serde(default = "default_semicolon")]
+    pub list: String,
+    /// 中层列表元素之间的分隔符（`:`）
+    #[serde(default = "default_colon")]
+    pub middle: String,
+    /// 最内层列表元素之间的分隔符（`,`）
     #[serde(default = "default_comma")]
     pub item: String,
 }
@@ -1146,6 +1219,7 @@ impl Default for MapTupleSep { fn default() -> Self { Self { kv: default_colon()
 impl Default for MapListSep { fn default() -> Self { Self { kv: default_colon(), item: default_comma(), entry: default_semicolon() } } }
 impl Default for ListStructSep { fn default() -> Self { Self { list: default_semicolon(), field: default_comma() } } }
 impl Default for ListListSep { fn default() -> Self { Self { list: default_semicolon(), item: default_comma() } } }
+impl Default for List3Sep { fn default() -> Self { Self { list: default_semicolon(), middle: default_colon(), item: default_comma() } } }
 impl Default for ListMapSep { fn default() -> Self { Self { list: default_semicolon(), entry: default_comma(), kv: default_colon() } } }
 impl Default for MapMapSep { fn default() -> Self { Self { kv: default_colon(), entry: default_semicolon(), inner_entry: default_comma(), inner_kv: default_eq() } } }
 
@@ -1161,6 +1235,7 @@ impl Default for SeparatorsSection {
             map_tuple2: MapTupleSep::default(), map_tuple3: MapTupleSep::default(), map_tuple4: MapTupleSep::default(),
             map_list: MapListSep::default(),
             list_list: ListListSep::default(),
+            list_list_list: List3Sep::default(),
             list_map: ListMapSep::default(),
             map_map: MapMapSep::default(),
         }
@@ -1169,7 +1244,7 @@ impl Default for SeparatorsSection {
 
 // --- SepKey ---
 
-/// 25 项分隔符 leaf 的强类型枚举。新增 / 删除分隔符 = 改这一处 + 全部 match 编译期报错。
+/// 40 项分隔符 leaf 的强类型枚举。新增 / 删除分隔符 = 改这一处 + 全部 match 编译期报错。
 ///
 /// 两套 wire 格式：
 /// - `as_directive_key()` —— PascalCase 点路径（`Tuple2` / `Map.kv` / `List_Tuple2.tuple`），用于 `.tblschema` 的 `# @sep` 行
@@ -1189,13 +1264,14 @@ pub enum SepKey {
     MapTuple4Kv, MapTuple4Tuple, MapTuple4Entry,
     MapListKv, MapListItem, MapListEntry,
     ListListList, ListListItem,
+    List3Outer, List3Middle, List3Item,
     ListMapList, ListMapEntry, ListMapKv,
     MapMapKv, MapMapEntry, MapMapInnerKv, MapMapInnerEntry,
 }
 
 impl SepKey {
-    /// 全部 25 项；JSON / XML 输出按本顺序遍历。
-    pub const ALL: [SepKey; 37] = [
+    /// 全部 40 项；JSON / XML 输出按本顺序遍历。
+    pub const ALL: [SepKey; 40] = [
         SepKey::List, SepKey::Set, SepKey::StructField, SepKey::ListStructList, SepKey::ListStructField,
         SepKey::Tuple2, SepKey::Tuple3, SepKey::Tuple4,
         SepKey::MapKv, SepKey::MapEntry,
@@ -1207,6 +1283,7 @@ impl SepKey {
         SepKey::MapTuple4Kv, SepKey::MapTuple4Tuple, SepKey::MapTuple4Entry,
         SepKey::MapListKv, SepKey::MapListItem, SepKey::MapListEntry,
         SepKey::ListListList, SepKey::ListListItem,
+        SepKey::List3Outer, SepKey::List3Middle, SepKey::List3Item,
         SepKey::ListMapList, SepKey::ListMapEntry, SepKey::ListMapKv,
         SepKey::MapMapKv, SepKey::MapMapEntry, SepKey::MapMapInnerKv, SepKey::MapMapInnerEntry,
     ];
@@ -1244,6 +1321,9 @@ impl SepKey {
             SepKey::MapListEntry => "Map_List.entry",
             SepKey::ListListList => "List_List.list",
             SepKey::ListListItem => "List_List.item",
+            SepKey::List3Outer => "List_List_List.list",
+            SepKey::List3Middle => "List_List_List.middle",
+            SepKey::List3Item => "List_List_List.item",
             SepKey::ListMapList => "List_Map.list",
             SepKey::ListMapEntry => "List_Map.entry",
             SepKey::ListMapKv => "List_Map.kv",
@@ -1287,6 +1367,9 @@ impl SepKey {
             SepKey::MapListEntry => "map_list_entry",
             SepKey::ListListList => "list_list_list",
             SepKey::ListListItem => "list_list_item",
+            SepKey::List3Outer => "list_list_list_outer",
+            SepKey::List3Middle => "list_list_list_middle",
+            SepKey::List3Item => "list_list_list_item",
             SepKey::ListMapList => "list_map_list",
             SepKey::ListMapEntry => "list_map_entry",
             SepKey::ListMapKv => "list_map_kv",
@@ -1335,6 +1418,9 @@ impl SepKey {
             SepKey::MapListEntry => &sep.map_list.entry,
             SepKey::ListListList => &sep.list_list.list,
             SepKey::ListListItem => &sep.list_list.item,
+            SepKey::List3Outer => &sep.list_list_list.list,
+            SepKey::List3Middle => &sep.list_list_list.middle,
+            SepKey::List3Item => &sep.list_list_list.item,
             SepKey::ListMapList => &sep.list_map.list,
             SepKey::ListMapEntry => &sep.list_map.entry,
             SepKey::ListMapKv => &sep.list_map.kv,
@@ -1378,6 +1464,9 @@ impl SepKey {
             SepKey::MapListEntry => sep.map_list.entry = v,
             SepKey::ListListList => sep.list_list.list = v,
             SepKey::ListListItem => sep.list_list.item = v,
+            SepKey::List3Outer => sep.list_list_list.list = v,
+            SepKey::List3Middle => sep.list_list_list.middle = v,
+            SepKey::List3Item => sep.list_list_list.item = v,
             SepKey::ListMapList => sep.list_map.list = v,
             SepKey::ListMapEntry => sep.list_map.entry = v,
             SepKey::ListMapKv => sep.list_map.kv = v,
@@ -1409,6 +1498,7 @@ impl Paradigm {
             Paradigm::MapTuple4 => &[MapTuple4Kv, MapTuple4Tuple, MapTuple4Entry],
             Paradigm::MapList => &[MapListKv, MapListItem, MapListEntry],
             Paradigm::ListList => &[ListListList, ListListItem],
+            Paradigm::ListListList => &[List3Outer, List3Middle, List3Item],
             Paradigm::ListMap => &[ListMapList, ListMapEntry, ListMapKv],
             Paradigm::MapMap => &[MapMapKv, MapMapEntry, MapMapInnerKv, MapMapInnerEntry],
         }
@@ -1457,6 +1547,11 @@ fn parse_type_param(s: &str) -> Option<TypeParam> {
     } else {
         BaseType::from_str(s.trim()).map(TypeParam::Base)
     }
+}
+
+/// 三层列表的叶子：基础标量或 @Table / @Enum 引用（Struct 引用由 schema 校验拒绝）。
+fn parse_scalar_param(s: &str) -> Option<TypeParam> {
+    parse_type_param(s)
 }
 
 fn parse_type_params(s: &str) -> Option<Vec<TypeParam>> {
@@ -1678,12 +1773,22 @@ mod tests {
     fn list_list_rejects_deeper_or_txt() {
         let sep = SeparatorsSection::default();
         assert!(TblType::parse("List<List<txt>>").is_none(), "txt 不能嵌套");
-        assert!(TblType::parse("List<List<List<int>>>").is_none(), "只支持两层");
         assert!(TblType::parse("List<List<Tuple2<int,int>>>").is_none(), "暂不支持 List<List<Tuple>>");
+
+        let three = TblType::parse("List<List<List<int>>>").unwrap();
+        assert_eq!(three.paradigm, Paradigm::ListListList);
+        assert_eq!(three.to_type_string(), "List<List<List<int>>>");
+        assert_eq!(three.go_decl(), "[][][]int32");
+        assert!(TblType::parse("List<List<List<date>>>").is_some(), "date 可作为三层叶子");
+        assert!(TblType::parse("List<List<List<txt>>>").is_none(), "txt 不能作为三层叶子");
+        assert!(TblType::parse("List<List<List<@Hero>>>").is_some(), "三层叶子允许 @Table/@Enum 引用");
+        assert!(TblType::parse("List<List<List<List<int>>>>").is_none(), "只支持三层");
+        assert!(three.validate_value("1,2:3,4;5,6:7,8", &sep).is_none());
+        assert!(three.validate_value("1,2:;5,6:7,8", &sep).is_some(), "中层空列表应报错");
+
         // 单层 List 不能被误解析成 ListList
         let one = TblType::parse("List<int>").unwrap();
         assert_eq!(one.paradigm, Paradigm::List);
-        let _ = sep;
     }
 
     #[test]

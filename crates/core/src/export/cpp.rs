@@ -99,6 +99,7 @@ fn cpp_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
         Paradigm::MapTuple4 => format!("std::unordered_map<{}, Tuple4<{}, {}, {}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2]), cpp_param_type(&p[3]), cpp_param_type(&p[4])),
         Paradigm::MapList => format!("std::unordered_map<{}, std::vector<{}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1])),
         Paradigm::ListList => format!("std::vector<std::vector<{}>>", cpp_param_type(&p[0])),
+        Paradigm::ListListList => format!("std::vector<std::vector<std::vector<{}>>>", cpp_param_type(&p[0])),
         Paradigm::ListMap => format!("std::vector<std::unordered_map<{}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1])),
         Paradigm::MapMap => format!("std::unordered_map<{}, std::unordered_map<{}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2])),
         Paradigm::Ref => {
@@ -200,6 +201,10 @@ fn cpp_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<St
 
         Paradigm::ListList => format!(
             "parse_list<std::vector<{t}>>({raw}, {sep}.list_list_list, std::function<std::vector<{t}>(const std::string&)>([&](const std::string& s) {{ return parse_list<{t}>(s, {sep}.list_list_item, {f}); }}))",
+            t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
+        ),
+        Paradigm::ListListList => format!(
+            "parse_list<std::vector<std::vector<{t}>>>({raw}, {sep}.list_list_list_outer, std::function<std::vector<std::vector<{t}>>(const std::string&)>([&](const std::string& s) {{ return parse_list<std::vector<{t}>>(s, {sep}.list_list_list_middle, std::function<std::vector<{t}>(const std::string&)>([&](const std::string& s2) {{ return parse_list<{t}>(s2, {sep}.list_list_list_item, {f}); }})); }}))",
             t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
         ),
         Paradigm::ListMap => format!(

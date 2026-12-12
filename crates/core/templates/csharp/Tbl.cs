@@ -65,6 +65,9 @@ namespace {{NAMESPACE}}
         public string MapListEntry = ";";
         public string ListListList = ";";
         public string ListListItem = ",";
+        public string ListListListOuter = ";";
+        public string ListListListMiddle = ":";
+        public string ListListListItem = ",";
         public string ListMapList = ";";
         public string ListMapEntry = ",";
         public string ListMapKv = ":";

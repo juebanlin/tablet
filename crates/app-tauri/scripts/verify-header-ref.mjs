@@ -104,10 +104,27 @@ await openHeader("2:1");
 await until(`!document.getElementById('type-selector').hidden`, "类型选择器");
 const ts = await evalJs(`({
   tabs: [...document.querySelectorAll('[data-tstab]')].map(b => b.dataset.tstab),
-  paradigms: document.querySelectorAll('.ts-paradigm').length,
+  paradigms: [...document.querySelectorAll('.ts-paradigm')].map(e => e.textContent.trim()),
   result: document.getElementById('ts-result').textContent
 })`);
-check("类型选择器出现", ts.tabs.length === 2 && ts.paradigms > 10 && ts.result === "str", ts);
+check("类型选择器出现", ts.tabs.length === 2 && ts.paradigms.length > 10 && ts.result === "str", ts);
+check("三维列表类型出现", ts.paradigms.includes("List<List<List<_>>>") , ts.paradigms);
+// 三维列表叶子允许 date（只允许这一种复合位置）。
+await evalJs(`(() => {
+  [...document.querySelectorAll('.ts-paradigm')].find(e => e.textContent === 'List<List<List<_>>>').click();
+  return true;
+})()`);
+await sleep(250);
+const bases3 = await evalJs(`[...document.querySelectorAll('#ts-slots select option')].map(e => e.value)`);
+check("三维列表支持 @Table/@Enum 叶子", bases3.includes("@HeroType"), bases3);
+await evalJs(`(() => {
+  const s = document.querySelector('[data-tsslot="0"]');
+  s.value = 'date';
+  s.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(300);
+check("三维列表 date 预览", (await evalJs(`document.getElementById('ts-result').textContent`)) === "List<List<List<date>>>");
 await evalJs(`(() => {
   [...document.querySelectorAll('.ts-paradigm')].find(e => e.textContent === 'List<_>').click();
   return true;

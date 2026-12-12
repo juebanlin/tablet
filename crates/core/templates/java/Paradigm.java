@@ -11,6 +11,7 @@ public enum Paradigm {
     LIST_TUPLE2, LIST_TUPLE3, LIST_TUPLE4,
     MAP_TUPLE2, MAP_TUPLE3, MAP_TUPLE4, MAP_LIST,
     LIST_LIST,
+    LIST_LIST_LIST,
     LIST_MAP,
     MAP_MAP,
     ;
@@ -46,7 +47,11 @@ public enum Paradigm {
                     if ("Tuple2".equals(inner)) return LIST_TUPLE2;
                     if ("Tuple3".equals(inner)) return LIST_TUPLE3;
                     if ("Tuple4".equals(inner)) return LIST_TUPLE4;
-                    if ("List".equals(inner)) return LIST_LIST;
+                    if ("List".equals(inner)) {
+                        TypeNode innerList = t.args.get(0);
+                        if (innerList.args.size() == 1 && "List".equals(innerList.args.get(0).name)) return LIST_LIST_LIST;
+                        return LIST_LIST;
+                    }
                     if ("Map".equals(inner) && t.args.get(0).args.size() == 2) return LIST_MAP;
                 }
                 return LIST;
@@ -120,7 +125,7 @@ public enum Paradigm {
             case BOOL: return false;
             case STR: return "";
             case LIST: case LIST_TUPLE2: case LIST_TUPLE3: case LIST_TUPLE4:
-            case LIST_LIST: case LIST_MAP:
+            case LIST_LIST: case LIST_LIST_LIST: case LIST_MAP:
                 return new ArrayList<>();
             case SET: return new HashSet<>();
             case MAP: case MAP_TUPLE2: case MAP_TUPLE3: case MAP_TUPLE4: case MAP_LIST:
@@ -156,6 +161,7 @@ public enum Paradigm {
             case MAP_TUPLE4: return parseMapTuple(raw, innerTypes, sep.mapTuple4Kv, sep.mapTuple4Tuple, sep.mapTuple4Entry, 4);
             case MAP_LIST: return parseMapList(raw, innerTypes, sep.mapListKv, sep.mapListItem, sep.mapListEntry);
             case LIST_LIST: return parseListList(raw, innerTypes, sep.listListList, sep.listListItem);
+            case LIST_LIST_LIST: return parseListListList(raw, innerTypes, sep.listListListOuter, sep.listListListMiddle, sep.listListListItem);
             case LIST_MAP: return parseListMap(raw, innerTypes, sep.listMapList, sep.listMapEntry, sep.listMapKv);
             case MAP_MAP: return parseMapMap(raw, innerTypes, sep.mapMapKv, sep.mapMapEntry, sep.mapMapInnerKv, sep.mapMapInnerEntry);
             default: return raw;
@@ -258,6 +264,25 @@ public enum Paradigm {
             outer.add(splitPrimitives(r, innerSep, leaf));
         }
         return outer;
+    }
+
+    /** List<List<List<T>>>：外层 listListListOuter，中层 listListListMiddle，内层 listListListItem。 */
+    private static List<Object> parseListListList(String raw, String[] types, String outerSep, String middleSep, String innerSep) {
+        List<Object> out = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return out;
+        String leaf = types.length > 0 ? types[0] : "str";
+        for (String block : raw.split(Pattern.quote(outerSep))) {
+            String b = block.trim();
+            if (b.isEmpty()) continue;
+            List<Object> rows = new ArrayList<>();
+            for (String row : b.split(Pattern.quote(middleSep))) {
+                String r = row.trim();
+                if (r.isEmpty()) continue;
+                rows.add(splitPrimitives(r, innerSep, leaf));
+            }
+            out.add(rows);
+        }
+        return out;
     }
 
     /** List<Map<K,V>>：外层 listMapList，条目 listMapEntry，kv listMapKv。 */

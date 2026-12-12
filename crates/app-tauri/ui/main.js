@@ -2453,11 +2453,11 @@ function renderTs() {
 function renderTsSlots() {
   const s = tsState;
   const p = s.info.paradigms[s.paradigm];
-  const base = p.index === 0 ? s.info.base_all : s.info.base_nestable;
+  const base = p.index === 0 ? s.info.base_all : (p.bases || s.info.base_nestable);
   $("ts-slots").innerHTML = p.slots
     .map((slot, i) => {
       const opts = (slot.is_map_key ? s.info.map_keys : base).concat(
-        p.index === 0 ? [] : s.info.refs.map((r) => `@${r.name}`),
+        p.index === 0 || p.allow_ref_param === false ? [] : s.info.refs.map((r) => `@${r.name}`),
       );
       const cur = s.params[i] || "int";
       const list = opts.includes(cur) ? opts : [cur, ...opts];

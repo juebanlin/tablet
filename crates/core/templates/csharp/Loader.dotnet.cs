@@ -161,6 +161,9 @@ namespace {{NAMESPACE}}
             cfg.MapListEntry = Get("map_list_entry") ?? cfg.MapListEntry;
             cfg.ListListList = Get("list_list_list") ?? cfg.ListListList;
             cfg.ListListItem = Get("list_list_item") ?? cfg.ListListItem;
+            cfg.ListListListOuter = Get("list_list_list_outer") ?? cfg.ListListListOuter;
+            cfg.ListListListMiddle = Get("list_list_list_middle") ?? cfg.ListListListMiddle;
+            cfg.ListListListItem = Get("list_list_list_item") ?? cfg.ListListListItem;
             cfg.ListMapList = Get("list_map_list") ?? cfg.ListMapList;
             cfg.ListMapEntry = Get("list_map_entry") ?? cfg.ListMapEntry;
             cfg.ListMapKv = Get("list_map_kv") ?? cfg.ListMapKv;

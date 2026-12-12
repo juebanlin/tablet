@@ -104,6 +104,7 @@ fn t_go_decl(t: &TblType) -> String {
         Paradigm::MapTuple4 => format!("map[{}]Tuple4[{},{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3]), g(&p[4])),
         Paradigm::MapList => format!("map[{}][]{}", g(&p[0]), g(&p[1])),
         Paradigm::ListList => format!("[][]{}", g(&p[0])),
+        Paradigm::ListListList => format!("[][][]{}", g(&p[0])),
         Paradigm::ListMap => format!("[]map[{}]{}", g(&p[0]), g(&p[1])),
         Paradigm::MapMap => format!("map[{}]map[{}]{}", g(&p[0]), g(&p[1]), g(&p[2])),
         // 引用类型默认按 table ref 处理，存储 id；enum ref 由调用方根据被引用项 mode 改写
@@ -251,6 +252,38 @@ fn parse_expr(raw_var: &str, t: &TblType, sep_var: &str) -> String {
                 raw=raw_var, sep=sep_var
             ),
             TypeParam::Base(BaseType::Txt | BaseType::Date) => unreachable!("txt/date not allowed in ListList"),
+        },
+
+        Paradigm::ListListList => match &p[0] {
+            TypeParam::Base(BaseType::Int) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]int32 {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []int32 {{ return parseListInt32(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Base(BaseType::Long | BaseType::Date) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]int64 {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []int64 {{ return parseListInt64(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Base(BaseType::Float) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]float32 {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []float32 {{ return parseListFloat32(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Base(BaseType::Double) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]float64 {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []float64 {{ return parseListFloat64(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Base(BaseType::Str) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]string {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []string {{ return parseListString(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Base(BaseType::Bool) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]bool {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []bool {{ return parseListBool(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Ref(_) => format!(
+                "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]int32 {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []int32 {{ return parseListInt32(s2, {sep}.ListListListItem) }}) }})",
+                raw=raw_var, sep=sep_var
+            ),
+            TypeParam::Base(BaseType::Txt) => unreachable!("txt not allowed in ListListList"),
         },
 
         Paradigm::ListMap => format!(

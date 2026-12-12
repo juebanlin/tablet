@@ -210,6 +210,16 @@ fn value_to_lua(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> Strin
             }).collect();
             format!("{{{}}}", rows.join(", "))
         }
+        Paradigm::ListListList => {
+            let blocks: Vec<String> = raw.split(&*sep.list_list_list.list).map(|block| {
+                let rows: Vec<String> = block.split(&*sep.list_list_list.middle).map(|row| {
+                    let items: Vec<String> = row.split(&*sep.list_list_list.item).map(|v| lua_param(v, &p[0])).collect();
+                    format!("{{{}}}", items.join(", "))
+                }).collect();
+                format!("{{{}}}", rows.join(", "))
+            }).collect();
+            format!("{{{}}}", blocks.join(", "))
+        }
         Paradigm::ListMap => {
             let rows: Vec<String> = raw.split(&*sep.list_map.list).map(|row| {
                 let entries: Vec<String> = row.split(&*sep.list_map.entry).filter_map(|entry| {

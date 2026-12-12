@@ -55,6 +55,9 @@ struct SepConfig {
     std::string map_list_entry = ";";
     std::string list_list_list = ";";
     std::string list_list_item = ",";
+    std::string list_list_list_outer = ";";
+    std::string list_list_list_middle = ":";
+    std::string list_list_list_item = ",";
     std::string list_map_list = ";";
     std::string list_map_entry = ",";
     std::string list_map_kv = ":";

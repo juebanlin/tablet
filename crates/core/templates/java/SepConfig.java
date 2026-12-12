@@ -31,6 +31,9 @@ public class SepConfig {
     public String mapListEntry = ";";
     public String listListList = ";";
     public String listListItem = ",";
+    public String listListListOuter = ";";
+    public String listListListMiddle = ":";
+    public String listListListItem = ",";
     public String listMapList = ";";
     public String listMapEntry = ",";
     public String listMapKv = ":";
@@ -72,6 +75,9 @@ public class SepConfig {
         c.mapListEntry = getAny(map, c.mapListEntry, "map_list_entry", "sep_map_list_entry");
         c.listListList = getAny(map, c.listListList, "list_list_list", "sep_list_list_list");
         c.listListItem = getAny(map, c.listListItem, "list_list_item", "sep_list_list_item");
+        c.listListListOuter = getAny(map, c.listListListOuter, "list_list_list_outer", "sep_list_list_list_outer");
+        c.listListListMiddle = getAny(map, c.listListListMiddle, "list_list_list_middle", "sep_list_list_list_middle");
+        c.listListListItem = getAny(map, c.listListListItem, "list_list_list_item", "sep_list_list_list_item");
         c.listMapList = getAny(map, c.listMapList, "list_map_list", "sep_list_map_list");
         c.listMapEntry = getAny(map, c.listMapEntry, "list_map_entry", "sep_list_map_entry");
         c.listMapKv = getAny(map, c.listMapKv, "list_map_kv", "sep_list_map_kv");

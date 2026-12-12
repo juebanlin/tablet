@@ -686,6 +686,10 @@ pub struct TypeParadigmInfo {
     pub index: usize,
     pub label: String,
     pub slots: Vec<TypeSlotInfo>,
+    /// 该范式参数槽可选的基础类型；三层列表额外允许 date。
+    pub bases: Vec<String>,
+    /// 参数槽是否允许 @Ref（三层列表叶子只能是基础标量）。
+    pub allow_ref_param: bool,
 }
 
 #[derive(Serialize)]
@@ -3122,6 +3126,7 @@ impl Backend {
         }
         refs.sort_by(|a, b| a.name.cmp(&b.name));
 
+        let nestable_bases: Vec<String> = BaseType::all_nestable().iter().map(|b| b.name().to_string()).collect();
         let mut paradigms: Vec<TypeParadigmInfo> = Paradigm::all_data()
             .iter()
             .enumerate()
@@ -3133,6 +3138,12 @@ impl Backend {
                     .into_iter()
                     .map(|s| TypeSlotInfo { label: s.label.to_string(), is_map_key: s.is_map_key })
                     .collect(),
+                bases: if *para == Paradigm::ListListList {
+                    vec!["int", "long", "date", "float", "double", "str", "bool"].into_iter().map(str::to_string).collect()
+                } else {
+                    nestable_bases.clone()
+                },
+                allow_ref_param: true,
             })
             .collect();
         if flat_struct {
@@ -3207,7 +3218,7 @@ impl Backend {
             struct_encoding: struct_encoding.map(|e| e.as_str().to_string()),
             paradigms,
             base_all,
-            base_nestable: BaseType::all_nestable().iter().map(|b| b.name().to_string()).collect(),
+            base_nestable: nestable_bases.clone(),
             map_keys: BaseType::map_key_types().iter().map(|b| b.name().to_string()).collect(),
             refs,
             paradigm_index,
@@ -4296,6 +4307,8 @@ fn format_ref_display(
                 p.first().map(|x| ref_part(x, s, lookup)).unwrap_or_else(|| s.to_string())
             })
         }),
+        // 三层列表叶子只允许基础标量，没有引用可替换。
+        Paradigm::ListListList => value.to_string(),
         Paradigm::ListMap => join_parts(value.split(&sep.list_map.list), &sep.list_map.list, |map| {
             join_parts(map.split(&sep.list_map.entry), &sep.list_map.entry, |entry| {
                 let kv: Vec<&str> = entry.splitn(2, &sep.list_map.kv).collect();

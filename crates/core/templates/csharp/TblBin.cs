@@ -275,6 +275,9 @@ namespace {{NAMESPACE}}
                 case "Map_List.entry": Sep.MapListEntry = val; break;
                 case "List_List.list": Sep.ListListList = val; break;
                 case "List_List.item": Sep.ListListItem = val; break;
+                case "List_List_List.list": Sep.ListListListOuter = val; break;
+                case "List_List_List.middle": Sep.ListListListMiddle = val; break;
+                case "List_List_List.item": Sep.ListListListItem = val; break;
                 case "List_Map.list": Sep.ListMapList = val; break;
                 case "List_Map.entry": Sep.ListMapEntry = val; break;
                 case "List_Map.kv": Sep.ListMapKv = val; break;

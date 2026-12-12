@@ -1,6 +1,6 @@
 # 类型系统参考
 
-类型字符串由 `TblType::parse` 解析，**只接受本文列出的形式**。写别的（`List<List<List<int>>>`、`Tuple5<..>`、
+类型字符串由 `TblType::parse` 解析，**只接受本文列出的形式**。写别的（`List<List<List<List<int>>>>`、`Tuple5<..>`、
 `Set<Tuple2<..>>`、`Integer`、`string`）一律报"类型不合法"。
 
 ## 基础类型（8）
@@ -48,6 +48,7 @@ start_at | date | cs | 开始时间
 | `Map<K,Tuple2<P,P>>`（Tuple3/4 同理） | `atk:5,10;def:3,8` | `Map_TupleN.kv/.tuple/.entry` |
 | `Map<K,List<P>>` | `hp:1,2,3;mp:4,5` | `Map_List.kv/.item/.entry` |
 | `List<List<P>>` | `1,2;3,4` | `List_List.list`（外层，默认 `;`）+ `.item`（内层，默认 `,`） |
+| `List<List<List<P>>>` | `1,2:3,4;5,6:7,8` | `List_List_List.list`（外层 `;`）+ `.middle`（`:`）+ `.item`（`,`）；P 可为标量 / `@Table` / `@Enum` |
 | `List<Map<K,V>>` | `atk:10,hp:50;def:5` | `List_Map.list`（`;`）+ `.entry`（`,`）+ `.kv`（`:`） |
 | `Map<K,Map<K2,V>>` | `1:gold=100,exp=10;2:gold=200` | `Map_Map.kv`（`:`）+ `.entry`（`;`）+ `.inner_kv`（`=`）+ `.inner_entry`（`,`） |
 | `@SomeTable` / `@SomeEnum` | `1001` | — |
@@ -78,10 +79,11 @@ Map 的 key 用 `int` / `long` / `float` / `double` / `str`。`bool` key 解析�
 
 | 写法 | 原因 |
 |---|---|
-| `List<List<List<P>>>` / `List<Map<K,Map<..>>>` / `Map<K,Map<K2,Map<..>>>` / `Set<List<P>>` / `List<Set<P>>` | 只允许两层，且内层只能是基础类型 / 引用 |
+| `List<Map<K,Map<..>>>` / `Map<K,Map<K2,Map<..>>>` / `Set<List<P>>` / `List<Set<P>>` | 只允许两层，且内层只能是基础类型 / 引用 |
 | `Set<Tuple2<..>>` | Set 元素只能是基础类型 / 引用 |
+| `List<List<List<@Struct>>>` | 三层列表叶子只能是标量 / `@Table` / `@Enum`，不接受 Struct 引用 |
 | `List<txt>` / `Map<str,txt>` | `txt` 不能嵌套 |
-| `List<date>` / `Tuple2<int,date>` / `Map<str,date>` | `date` 不能嵌套 |
+| `List<date>` / `Tuple2<int,date>` / `Map<str,date>` | `date` 不能嵌套；唯一例外是 `List<List<List<date>>>` 的叶子 |
 | `Map<bool,P>` | 解析器不拦，但生成代码没验证过；改用 int / str key |
 | `Tuple1<..>` / `Tuple5<..>` | 只有 2/3/4 |
 

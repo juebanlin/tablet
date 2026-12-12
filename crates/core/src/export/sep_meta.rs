@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn sepkey_all_count() {
-        assert_eq!(SepKey::ALL.len(), 37);
+        assert_eq!(SepKey::ALL.len(), 40);
     }
 
     #[test]
@@ -75,7 +75,7 @@ mod tests {
             Paradigm::List, Paradigm::Set, Paradigm::Map,
             Paradigm::ListTuple2, Paradigm::ListTuple3, Paradigm::ListTuple4,
             Paradigm::MapTuple2, Paradigm::MapTuple3, Paradigm::MapTuple4,
-            Paradigm::MapList, Paradigm::ListList, Paradigm::ListMap, Paradigm::MapMap,
+            Paradigm::MapList, Paradigm::ListList, Paradigm::ListListList, Paradigm::ListMap, Paradigm::MapMap,
         ];
         let mut covered: BTreeSet<SepKey> = BTreeSet::new();
         for p in &paradigms {

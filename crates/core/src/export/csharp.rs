@@ -147,6 +147,7 @@ fn cs_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
         Paradigm::MapTuple4 => format!("Dictionary<{}, Tuple4<{}, {}, {}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2]), cs_param_type(&p[3]), cs_param_type(&p[4])),
         Paradigm::MapList => format!("Dictionary<{}, List<{}>>", cs_param_type(&p[0]), cs_param_type(&p[1])),
         Paradigm::ListList => format!("List<List<{}>>", cs_param_type(&p[0])),
+        Paradigm::ListListList => format!("List<List<List<{}>>>", cs_param_type(&p[0])),
         Paradigm::ListMap => format!("List<Dictionary<{}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1])),
         Paradigm::MapMap => format!("Dictionary<{}, Dictionary<{}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2])),
         Paradigm::Ref => {
@@ -440,6 +441,10 @@ fn cs_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<Str
 
         Paradigm::ListList => format!(
             "TblParse.ParseList<List<{t}>>({raw}, {sep}.ListListList, s => TblParse.ParseList<{t}>(s, {sep}.ListListItem, {f}))",
+            t=cs_param_type(&p[0]), raw=raw_var, sep=sep, f=cs_param_parse_fn(&p[0])
+        ),
+        Paradigm::ListListList => format!(
+            "TblParse.ParseList<List<List<{t}>>>({raw}, {sep}.ListListListOuter, s => TblParse.ParseList<List<{t}>>(s, {sep}.ListListListMiddle, s2 => TblParse.ParseList<{t}>(s2, {sep}.ListListListItem, {f})))",
             t=cs_param_type(&p[0]), raw=raw_var, sep=sep, f=cs_param_parse_fn(&p[0])
         ),
         Paradigm::ListMap => format!(
