@@ -194,6 +194,9 @@ pub enum ExportAction {
         /// 二进制按节点拆成多个 .bytes（与单文件模式内容格式相同，可同时使用）
         #[arg(long)]
         bin_split: bool,
+        /// BIN 列范围：client（默认，cs+c）/ server（cs+s）/ all
+        #[arg(long, value_name = "client|server|all", default_value = "client")]
+        bin_side: String,
         /// 仅导出指定组
         #[arg(long)]
         group: Option<String>,

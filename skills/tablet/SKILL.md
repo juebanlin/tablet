@@ -61,7 +61,8 @@ tablet-cli -w <workdir> --project demo export all -o artifacts/demo
 `export all` = 数据（JSON+XML）+ Java/Go/Lua/GDScript/TypeScript/C++/C#。
 只要数据：`export data --json`；只要某种代码：`export code --java`。
 C#/Unity 需要二进制数据时：`export data --bin`（整项目 `bin/config.bytes`）或
-`export data --bin-split`（`bin/parts/<Node>.bytes`），两者可同时用；读取器和实测见 docs/20。
+`export data --bin-split`（`bin/parts/<Node>.bytes`），两者可同时用；默认只含客户端列（`cs+c`），
+服务端用 `--bin-side server|all`；数值复合列（Tuple / List / Set / Map 及嵌套）自动 bitpack，读取器和实测见 docs/20。
 
 ## 三、硬规则（写错就一定失败）
 
@@ -368,7 +369,7 @@ tablet-cli [-w <workdir>] [--project <id>] [--fmt json] <命令>
 | 导出结构 | `schema export --out <file> [--group G] [--node G/N] [--with-preset]`；`schema export --as-template --meta-id ID` |
 | 改名 / 删除 | `schema rename-group --old A --new B`；`schema rename-node --group G --old A --new B`；`schema delete-group --name G`；`schema delete-node --group G --name N` |
 | 验证 | `validate [--group G] [--node N] [--strict]` |
-| 导出 | `export data [--json\|--xml\|--bin\|--bin-split] [--group G] [--node N] [-o DIR]`；`export code --java\|--go\|--cpp\|--lua\|--gdscript\|--typescript[-client\|-server]\|--csharp[-dotnet\|-unity\|-godot]\|--all [-o DIR]`；`export all [-o DIR]` |
+| 导出 | `export data [--json\|--xml\|--bin\|--bin-split] [--bin-side client\|server\|all] [--group G] [--node N] [-o DIR]`；`export code --java\|--go\|--cpp\|--lua\|--gdscript\|--typescript[-client\|-server]\|--csharp[-dotnet\|-unity\|-godot]\|--all [-o DIR]`；`export all [-o DIR]` |
 | Excel | `excel export --group G [-o f.xlsx]`；`excel import --group G --file f.xlsx` |
 | 工作区 | `workspace info`（分支 / 修订 / 项目列表）；`workspace save`（同时刷新 `project.tblmanifest` 索引） |
 

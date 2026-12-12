@@ -305,6 +305,9 @@ pub struct ExportFormatsUi {
     /// 二进制多文件 `bin/parts/<Node>.bytes`。
     #[serde(default)]
     pub bin_split: bool,
+    /// BIN 列范围：client / server / all；缺省客户端。
+    #[serde(default)]
+    pub bin_side: Option<String>,
     #[serde(default)]
     pub java: bool,
     #[serde(default)]
@@ -1901,12 +1904,17 @@ impl Backend {
         if f.xml {
             push_export(&mut lines, &mut ok, "XML", self.engine.export_xml());
         }
+        let bin_side = f
+            .bin_side
+            .as_deref()
+            .and_then(tablet_core::export::BinSide::parse)
+            .unwrap_or_default();
         if f.bin {
-            let filter = tablet_core::export::DataFilter::default();
+            let filter = tablet_core::export::DataFilter { bin_side, ..Default::default() };
             push_export(&mut lines, &mut ok, "BIN", self.engine.export_bin_filtered(&filter, true));
         }
         if f.bin_split {
-            let filter = tablet_core::export::DataFilter::default();
+            let filter = tablet_core::export::DataFilter { bin_side, ..Default::default() };
             push_export(&mut lines, &mut ok, "BIN (split)", self.engine.export_bin_filtered(&filter, false));
         }
         if f.java {

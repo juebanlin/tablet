@@ -4311,6 +4311,7 @@ async function runExport() {
   document.querySelectorAll("#ex-formats input[data-fmt]").forEach((i) => {
     formats[i.dataset.fmt] = i.checked;
   });
+  formats.bin_side = document.getElementById("ex-bin-side")?.value || "client";
   $("ex-error").hidden = true;
   $("ex-result").hidden = false;
   $("ex-result").textContent = "导出中…";

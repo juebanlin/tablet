@@ -31,6 +31,11 @@ await until(`!!(window.__tt && __tt.state.snapshot)`, "首份快照");
 // 1. 清空后只勾 json + lua，关闭再打开应沿用。
 await evalJs(`document.getElementById('btn-export').click()`);
 await until(`!document.getElementById('export-dialog').hidden`, "导出对话框打开");
+const binSide = await evalJs(`({
+  value: document.getElementById('ex-bin-side')?.value,
+  options: [...document.querySelectorAll('#ex-bin-side option')].map(o => o.value)
+})`);
+check("BIN 列范围默认客户端", binSide.value === "client" && binSide.options.join(",") === "client,server,all", binSide);
 await evalJs(`document.getElementById('ex-none').click()`);
 await evalJs(`(() => { for (const f of ['json','lua']) { const i=document.querySelector('#ex-formats input[data-fmt="'+f+'"]'); i.checked=true; i.dispatchEvent(new Event('change',{bubbles:true})); } })()`);
 await sleep(400);

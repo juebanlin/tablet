@@ -135,6 +135,7 @@ pub fn run_export_data(
     xml: bool,
     bin: bool,
     bin_split: bool,
+    bin_side: tablet_core::export::BinSide,
     group: Option<&str>,
     node: Option<&str>,
 ) -> ExportSummary {
@@ -142,6 +143,7 @@ pub fn run_export_data(
     let filter = DataFilter {
         group: group.map(|s| s.to_string()),
         node: node.map(|s| s.to_string()),
+        bin_side,
     };
     let bin_any = bin || bin_split;
     let do_json = json || (!json && !xml && !bin_any);

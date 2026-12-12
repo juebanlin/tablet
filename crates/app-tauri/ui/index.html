@@ -311,6 +311,14 @@
         <label class="check"><input type="checkbox" data-fmt="typescript_client" checked /> TS (客户端)</label>
         <label class="check"><input type="checkbox" data-fmt="typescript_server" checked /> TS (服务端)</label>
       </div>
+      <div class="form-row">
+        <label>BIN 列范围</label>
+        <select class="input" id="ex-bin-side">
+          <option value="client">客户端（cs + c，默认）</option>
+          <option value="server">服务端（cs + s）</option>
+          <option value="all">全部导出列（cs + c + s）</option>
+        </select>
+      </div>
       <div class="ps-pane-head">输出路径取「项目设置 → 导出」。</div>
       <pre class="export-result" id="ex-result" hidden></pre>
       <div class="modal-message error" id="ex-error" hidden></div>

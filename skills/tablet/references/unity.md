@@ -107,7 +107,7 @@ JSON 启动解析慢、分配大时，改导二进制（格式与 reader 细节�
 # 整项目一个包 → <data_output>/bin/config.bytes
 tablet-cli -w <config> --project game export data --bin
 # 每表一个文件 → <data_output>/bin/parts/<Node>.bytes
-tablet-cli -w <config> --project game export data --bin-split
+tablet-cli -w <config> --project game export data --bin-split --bin-side client
 ```
 
 - 二进制与 JSON 可同时导出（`export data --json --bin`），产物目录互不覆盖；
@@ -119,7 +119,7 @@ tablet-cli -w <config> --project game export data --bin-split
   `BinaryPrimitives` + Span；不需要手动加宏；
 - 覆盖默认：`[export.client.csharp_unity] span = true`，或单次
   `tablet-cli export code --csharp-unity --span` / `--no-span`；
-- 只有 C#/Unity 有二进制 reader；其它语言继续用 JSON/XML。
+- 只有 C# 体系（Unity / Godot C# / .NET）有二进制 reader；Lua / GDScript / TS / Java / Go / C++ 继续用 JSON/XML 或内嵌数据，后续 reader 计划见 docs/20 §10。
 
 ---
 

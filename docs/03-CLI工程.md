@@ -841,11 +841,12 @@ tablet-cli schema convert-group --group hero --storage tbl --drop-private-sheets
 | `--xml` | 导出 XML 数据 | — |
 | `--bin` | 导出二进制整包 `bin/config.bytes`（C#/Unity，@20） | — |
 | `--bin-split` | 导出二进制多文件 `bin/parts/<Node>.bytes` | — |
+| `--bin-side` | BIN 列范围：client（默认）/ server / all | client |
 | `--group <g>` | 仅导出指定组 | 全部 |
 | `--node <n>` | 仅导出指定节点（依赖 --group） | 全部 |
 | `-o, --output <path>` | 覆盖数据输出目录 | config 中的 data_output |
 
-不指定任何格式时默认导出 JSON。`--bin` 与 `--bin-split` 可以同时使用，互不覆盖。
+不指定任何格式时默认导出 JSON。`--bin` 与 `--bin-split` 可以同时使用，互不覆盖。BIN 默认只导出客户端列（`cs+c`）；服务端用 `--bin-side server`，或 `--bin-side all` 导全部。
 
 ```bash
 # 全项目 JSON 数据

@@ -266,6 +266,37 @@ fn cs_parse_expr_structs(
     cs_parse_expr(raw_var, t, sep, enum_names)
 }
 
+/// BIN 数值压缩列：叶子类型 + C# 值转换。返回 None 表示必须按原文本解析。
+fn cs_numeric_bin(param: &TypeParam) -> Option<(String, String)> {
+    match param {
+        TypeParam::Base(BaseType::Int) => Some(("int".into(), "(int)v".into())),
+        TypeParam::Base(BaseType::Long | BaseType::Date) => Some(("long".into(), "v".into())),
+        TypeParam::Base(BaseType::Bool) => Some(("bool".into(), "v != 0".into())),
+        TypeParam::Ref(_) => Some(("int".into(), "(int)v".into())),
+        _ => None,
+    }
+}
+
+/// 全部参数都能走 BIN 数值压缩时，返回泛型实参和 `v =>` 转换表达式。
+fn cs_numeric_args(params: &[TypeParam]) -> Option<(Vec<String>, Vec<String>)> {
+    let mut types = Vec::with_capacity(params.len());
+    let mut convs = Vec::with_capacity(params.len());
+    for p in params {
+        let (t, c) = cs_numeric_bin(p)?;
+        types.push(t);
+        convs.push(c);
+    }
+    Some((types, convs))
+}
+
+fn cs_generic(types: &[String]) -> String {
+    types.join(", ")
+}
+
+fn cs_lambdas(convs: &[String]) -> String {
+    convs.iter().map(|c| format!("v => {}", c)).collect::<Vec<_>>().join(", ")
+}
+
 fn cs_param_parse_fn_t(param: &TypeParam) -> &'static str {
     match param {
         TypeParam::Base(bt) => cs_base_parse_fn(*bt),
@@ -573,22 +604,26 @@ fn gen_table_load_bin(
     json_structs: &HashSet<String>,
 ) {
     use crate::types::{BaseType, Paradigm, TypeParam};
-    let hash = crate::export::bin::schema_hash_table_with_structs(table, Some(structs));
+    let full_hash = crate::export::bin::schema_hash_table_with_structs(table, Some(structs));
+    let side = if runtime.is_server() {
+        crate::export::BinSide::Server
+    } else {
+        crate::export::BinSide::Client
+    };
+    let side_hash = crate::export::bin::schema_hash_table_with_structs_side(table, Some(structs), side);
+    // 客户端/服务端都允许读取 full BIN；客户端还接受 client-only BIN，服务端接受 server-only BIN。
     writeln!(s).unwrap();
     writeln!(s, "        /// <summary>从二进制包加载（标量零文本解析；复合类型按原文本解析）。</summary>").unwrap();
     writeln!(s, "        public static void LoadBin(TblBinTable t) {{").unwrap();
-    writeln!(s, "            t.Validate(\"{}\", 0x{:016x}UL);", table.name, hash).unwrap();
+    writeln!(s, "            t.Validate(\"{}\", 0x{:016x}UL, 0x{:016x}UL);", table.name, side_hash, full_hash).unwrap();
     writeln!(s, "            // 多 bin 聚合：同 id 后读到的覆盖先读到的，不清空已有数据。").unwrap();
     writeln!(s, "            for (int i = 0; i < t.RowCount; i++) {{").unwrap();
     writeln!(s, "                var obj = new {}();", cls).unwrap();
-    // BIN 只写「非 aux + 非不导出」的列；列号要按 BIN 的实际列序数，
-    // 不能直接用 schema 下标，否则中间夹了不导出/私有列时会读错列。
-    let mut bin_col = 0u32;
+    // BIN 列可能按客户端/服务端裁剪过：一律按列名定位，不能依赖原始 schema 下标。
     for f in table.schema.fields.iter() {
         if f.is_aux() || matches!(f.export, Export::None) { continue; }
-        let ci = bin_col;
-        bin_col += 1;
         if f.name != "id" && !export_visible(&f.export, runtime) { continue; }
+        let ci = format!("t.ColumnIndex(\"{}\")", f.name);
         let pascal = to_pascal_case(&f.name);
         match TblType::parse(&f.tbl_type) {
             Some(t) => match &t.paradigm {
@@ -613,9 +648,104 @@ fn gen_table_load_bin(
                     let typ = cs_field_type(&f.tbl_type, enum_names);
                     writeln!(s, "                obj.{} = ({})t.GetInt32({}, i);", pascal, typ, ci).unwrap();
                 }
-                _ => {
-                    writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
-                        ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                Paradigm::List => {
+                    if let Some((ty, conv)) = t.params.first().and_then(cs_numeric_bin) {
+                        writeln!(s, "                obj.{} = t.GetList<{}>({}, i, v => {});", pascal, ty, ci, conv).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::ListList => {
+                    if let Some((ty, conv)) = t.params.first().and_then(cs_numeric_bin) {
+                        writeln!(s, "                obj.{} = t.GetListList<{}>({}, i, v => {});", pascal, ty, ci, conv).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::ListListList => {
+                    let getter = match t.params.first() {
+                        Some(TypeParam::Base(BaseType::Int)) | Some(TypeParam::Ref(_)) => Some("GetInt32Nested3"),
+                        Some(TypeParam::Base(BaseType::Long | BaseType::Date)) => Some("GetInt64Nested3"),
+                        Some(TypeParam::Base(BaseType::Bool)) => Some("GetBoolNested3"),
+                        _ => None,
+                    };
+                    if let Some(getter) = getter {
+                        writeln!(s, "                obj.{} = t.{}({}, i);", pascal, getter, ci).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::MapList => {
+                    let key = t.params.first().and_then(cs_numeric_bin);
+                    let val = t.params.get(1).and_then(cs_numeric_bin);
+                    if let (Some((kt, kc)), Some((vt, vc))) = (key, val) {
+                        writeln!(s, "                obj.{} = t.GetMapList<{}, {}>({}, i, v => {}, v => {});", pascal, kt, vt, ci, kc, vc).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::Set => {
+                    if let Some((ty, conv)) = t.params.first().and_then(cs_numeric_bin) {
+                        writeln!(s, "                obj.{} = t.GetSet<{}>({}, i, v => {});", pascal, ty, ci, conv).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4 => {
+                    let n = t.params.len();
+                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                        writeln!(s, "                obj.{} = t.GetTuple{}<{}>({}, i, {});", pascal, n, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4 => {
+                    let n = t.params.len();
+                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                        writeln!(s, "                obj.{} = t.GetListTuple{}<{}>({}, i, {});", pascal, n, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::Map => {
+                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                        writeln!(s, "                obj.{} = t.GetMap<{}>({}, i, {});", pascal, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4 => {
+                    let n = t.params.len() - 1;
+                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                        writeln!(s, "                obj.{} = t.GetMapTuple{}<{}>({}, i, {});", pascal, n, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::ListMap => {
+                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                        writeln!(s, "                obj.{} = t.GetListMap<{}>({}, i, {});", pascal, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
+                }
+                Paradigm::MapMap => {
+                    if let Some((types, convs)) = cs_numeric_args(&t.params) {
+                        writeln!(s, "                obj.{} = t.GetMapMap<{}>({}, i, {});", pascal, cs_generic(&types), ci, cs_lambdas(&convs)).unwrap();
+                    } else {
+                        writeln!(s, "                {{ var raw = t.GetString({}, i); if (!string.IsNullOrEmpty(raw)) obj.{} = {}; }}",
+                            ci, pascal, cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                    }
                 }
             },
             None => {
@@ -982,18 +1112,18 @@ using System;"), "got:
 
         let mut client = String::new();
         gen_table_load_bin(&mut client, &table, "TTpl", CSharpRuntime::Unity, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new());
-        // BIN 列：id=0, server=1, client=2（hidden 被跳过）
-        assert!(client.contains("obj.Id = t.GetInt32(0, i);"), "got:
+        // 列按名称定位：BIN 可按 client/server 裁剪，不能再依赖原始列下标。
+        assert!(client.contains("obj.Id = t.GetInt32(t.ColumnIndex(\"id\"), i);"), "got:
 {}", client);
-        assert!(client.contains("obj.ClientOnly = t.GetInt32(2, i);"), "got:
+        assert!(client.contains("obj.ClientOnly = t.GetInt32(t.ColumnIndex(\"client_only\"), i);"), "got:
 {}", client);
-        assert!(!client.contains("GetInt32(1, i)"), "客户端不该读服务器列: {}", client);
+        assert!(!client.contains("server_only"), "客户端不该读服务器列: {}", client);
 
         let mut server = String::new();
         gen_table_load_bin(&mut server, &table, "TTpl", CSharpRuntime::Dotnet, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new());
-        assert!(server.contains("obj.ServerOnly = t.GetInt32(1, i);"), "got:
+        assert!(server.contains("obj.ServerOnly = t.GetInt32(t.ColumnIndex(\"server_only\"), i);"), "got:
 {}", server);
-        assert!(!server.contains("GetInt32(2, i)"), "服务端不该读客户端列: {}", server);
+        assert!(!server.contains("client_only"), "服务端不该读客户端列: {}", server);
     }
 
     #[test]
