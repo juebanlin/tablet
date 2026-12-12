@@ -522,7 +522,7 @@ fn table_has_visible_fields(table: &Table, runtime: CSharpRuntime) -> bool {
         .any(|f| !f.is_aux() && export_visible(&f.export, runtime))
 }
 
-fn gen_table_class(table: &Table, bin_index: u16, ns: &str, runtime: CSharpRuntime, enum_names: &HashSet<String>, structs: &HashSet<String>, json_structs: &HashSet<String>, custom_regions: bool) -> String {
+fn gen_table_class(table: &Table, ns: &str, runtime: CSharpRuntime, enum_names: &HashSet<String>, structs: &HashSet<String>, json_structs: &HashSet<String>, custom_regions: bool) -> String {
     let mut s = String::new();
     let cls = format!("{}Tpl", table.name);
 
@@ -583,7 +583,7 @@ fn gen_table_class(table: &Table, bin_index: u16, ns: &str, runtime: CSharpRunti
     }
     writeln!(s, "            return obj;").unwrap();
     writeln!(s, "        }}").unwrap();
-    gen_table_load_bin(&mut s, table, bin_index, &cls, runtime, enum_names, structs, json_structs);
+    gen_table_load_bin(&mut s, table, &cls, runtime, enum_names, structs, json_structs);
     if custom_regions {
         writeln!(s).unwrap();
         writeln!(s, "{}", super::custom_region("        ")).unwrap();
@@ -597,7 +597,6 @@ fn gen_table_class(table: &Table, bin_index: u16, ns: &str, runtime: CSharpRunti
 fn gen_table_load_bin(
     s: &mut String,
     table: &Table,
-    bin_index: u16,
     cls: &str,
     runtime: CSharpRuntime,
     enum_names: &HashSet<String>,
@@ -613,9 +612,6 @@ fn gen_table_load_bin(
     };
     let side_hash = crate::export::bin::schema_hash_table_with_structs_side(table, Some(structs), side);
     // 客户端/服务端都允许读取 full BIN；客户端还接受 client-only BIN，服务端接受 server-only BIN。
-    writeln!(s).unwrap();
-    writeln!(s, "        /// <summary>全量聚合包中的固定节点序号（导出时分配，代码与数据成对生成）。</summary>").unwrap();
-    writeln!(s, "        public const int BinIndex = {};", bin_index).unwrap();
     writeln!(s).unwrap();
     writeln!(s, "        /// <summary>从二进制包加载（标量零文本解析；复合类型按原文本解析）。</summary>").unwrap();
     writeln!(s, "        public static void LoadBin(TblBinTable t) {{").unwrap();
@@ -768,17 +764,9 @@ fn gen_table_load_bin(
     writeln!(s, "            LoadBin(t);").unwrap();
     writeln!(s, "            return true;").unwrap();
     writeln!(s, "        }}").unwrap();
-    writeln!(s, "        /// <summary>按序号加载；序号 + 期望表名双重校验，错位/换包返回 false。</summary>").unwrap();
-    writeln!(s, "        public static bool TryLoadAll(int index, byte[] allBytes) {{").unwrap();
-    writeln!(s, "            var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
-    writeln!(s, "            if (!bundle.TryGetTable(index, \"{}\", out var t)) return false;", table.name).unwrap();
-    writeln!(s, "            LoadBin(t);").unwrap();
-    writeln!(s, "            return true;").unwrap();
-    writeln!(s, "        }}").unwrap();
-    writeln!(s, "        public static bool TryLoadAll(byte[] allBytes) => TryLoadAll(BinIndex, allBytes);").unwrap();
+    writeln!(s, "        public static bool TryLoadAll(byte[] allBytes) => TryLoadAll(\"{}\", allBytes);", table.name).unwrap();
     writeln!(s, "        public static void LoadAll(string key, byte[] allBytes) => TryLoadAll(key, allBytes);").unwrap();
-    writeln!(s, "        public static void LoadAll(int index, byte[] allBytes) => TryLoadAll(index, allBytes);").unwrap();
-    writeln!(s, "        public static void LoadAll(byte[] allBytes) => TryLoadAll(BinIndex, allBytes);").unwrap();
+    writeln!(s, "        public static void LoadAll(byte[] allBytes) => TryLoadAll(\"{}\", allBytes);", table.name).unwrap();
 }
 
 fn gen_constant_class(constant: &Constant, ns: &str, runtime: CSharpRuntime, enum_names: &HashSet<String>, custom_regions: bool) -> String {
@@ -973,7 +961,6 @@ pub fn export_all_csharp(project: &Project, runtime: CSharpRuntime) -> Result<su
 
     // C# 的静态构造器是惰性的：不碰类型就不会跑，而注册代码正写在各 *Tpl 的静态构造器里。
     // Loader 必须先逐个强制跑一遍，否则 TblRegistry 是空的、静默不加载任何表。
-    let bin_indices = crate::export::bin::bin_index_map(project);
     let mut touch_list = String::new();
     let mut skipped_tables: Vec<&str> = Vec::new();
     for group in &project.groups {
@@ -1049,8 +1036,7 @@ pub fn export_all_csharp(project: &Project, runtime: CSharpRuntime) -> Result<su
         }
         for table in &group.tables {
             if table.deleted || !table_has_visible_fields(table, runtime) { continue; }
-            let bin_index = *bin_indices.get(&table.name).unwrap_or(&0);
-            let content = gen_table_class(table, bin_index, ns, runtime, &enum_names, &structs, &json_structs, custom_regions);
+            let content = gen_table_class(table, ns, runtime, &enum_names, &structs, &json_structs, custom_regions);
             collect(&output_dir, &format!("{}Tpl.cs", table.name), &content);
         }
         for constant in &group.constants {
@@ -1092,7 +1078,7 @@ mod tests {
         table.schema.fields[1].export = Export::ClientServer;
 
         assert!(table_has_visible_fields(&table, CSharpRuntime::Unity));
-        let out = gen_table_class(&table, 0, "Game.Config.Client", CSharpRuntime::Unity, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new(), false);
+        let out = gen_table_class(&table, "Game.Config.Client", CSharpRuntime::Unity, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new(), false);
         assert!(out.contains("public int Id = 0;"), "got:
 {}", out);
         assert!(out.contains("public int Weight = 0;"), "got:
@@ -1136,7 +1122,7 @@ using System;"), "got:
         table.schema.fields[3].export = Export::None;
 
         let mut client = String::new();
-        gen_table_load_bin(&mut client, &table, 0, "TTpl", CSharpRuntime::Unity, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new());
+        gen_table_load_bin(&mut client, &table, "TTpl", CSharpRuntime::Unity, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new());
         // 列按名称定位：BIN 可按 client/server 裁剪，不能再依赖原始列下标。
         assert!(client.contains("obj.Id = t.GetInt32(t.ColumnIndex(\"id\"), i);"), "got:
 {}", client);
@@ -1145,7 +1131,7 @@ using System;"), "got:
         assert!(!client.contains("server_only"), "客户端不该读服务器列: {}", client);
 
         let mut server = String::new();
-        gen_table_load_bin(&mut server, &table, 0, "TTpl", CSharpRuntime::Dotnet, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new());
+        gen_table_load_bin(&mut server, &table, "TTpl", CSharpRuntime::Dotnet, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new());
         assert!(server.contains("obj.ServerOnly = t.GetInt32(t.ColumnIndex(\"server_only\"), i);"), "got:
 {}", server);
         assert!(!server.contains("client_only"), "服务端不该读客户端列: {}", server);
@@ -1266,7 +1252,7 @@ using System;"), "got:
             field("stack_max", "堆叠上限", "int"),
             field("zero", "", "int"),
         ]);
-        let out = gen_table_class(&t, 0, "Game.Config", CSharpRuntime::Dotnet, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new(), false);
+        let out = gen_table_class(&t, "Game.Config", CSharpRuntime::Dotnet, &no_enums(), &std::collections::HashSet::new(), &std::collections::HashSet::new(), false);
         assert!(out.contains("        /// <summary>堆叠上限</summary>\n        public int StackMax = 0;"),
             "got:\n{}", out);
         // 属性 PascalCase，但查表 key 用 .tbl 源名

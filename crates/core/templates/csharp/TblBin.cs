@@ -36,6 +36,7 @@ namespace {{NAMESPACE}}
         public long[] DeltaVals;
         public long[] RleVals;
         public int[] DedupIndexes;
+        public int[] GlobalIndexes;
         public int[] StrOffsets;
         public int StrBlob;
         public bool Packed;
@@ -75,11 +76,13 @@ namespace {{NAMESPACE}}
         public const byte TagI32Rle = 27;
         public const byte TagI64Rle = 28;
         public const byte TagStrPacked = 29;
+        public const byte TagGlobalRef = 30;
 
         /// <summary>bundle 的 kind；单节点 payload 是 KIND_TABLE=0。</summary>
         public const int KindBundle = 2;
 
         public byte[] Data = Array.Empty<byte>();
+        public TblBinPool Pool;
         public int Kind;
         public int RowCount;
         public ulong SchemaHash;
@@ -116,6 +119,38 @@ namespace {{NAMESPACE}}
         {
             c = Columns[col];
             r = row;
+            if (c.Tag == TagGlobalRef)
+            {
+                int localCount = (int)ReadU32(Data, c.Offset);
+                byte poolWidth = Data[c.Offset + 4];
+                int poolStart = c.Offset + 5;
+                int globalIndexStart = poolStart + (localCount * poolWidth + 7) / 8;
+                if (c.GlobalIndexes == null)
+                {
+                    byte mode = Data[globalIndexStart];
+                    if (mode == 0)
+                    {
+                        byte width = Data[globalIndexStart + 1];
+                        var ids = new int[RowCount];
+                        for (int i = 0; i < ids.Length; i++)
+                            ids[i] = width == 0 ? 0 : (int)ReadPackedBits(Data, globalIndexStart + 2, i, width);
+                        c.GlobalIndexes = ids;
+                    }
+                    else
+                    {
+                        var expanded = ExpandRle(globalIndexStart + 1, RowCount);
+                        var ids = new int[expanded.Length];
+                        for (int i = 0; i < ids.Length; i++) ids[i] = (int)expanded[i];
+                        c.GlobalIndexes = ids;
+                    }
+                }
+                int local = c.GlobalIndexes[row];
+                int poolIndex = (int)ReadPackedBits(Data, poolStart, local, poolWidth);
+                if (Pool == null) throw new InvalidDataException("全局池缺失");
+                c = Pool.GetColumn(c.Type);
+                r = poolIndex;
+                return;
+            }
             if (c.Tag != TagDedup) return;
             if (c.DedupInner == null)
             {
@@ -157,7 +192,7 @@ namespace {{NAMESPACE}}
             c = c.DedupInner;
         }
 
-        static bool IsPackedTag(byte tag) =>
+        internal static bool IsPackedTag(byte tag) =>
             tag == TagI32Packed || tag == TagI64Packed || tag == TagBoolPacked
             || tag == TagInt3I32 || tag == TagInt3I64
             || tag == TagNum1I32 || tag == TagNum1I64
@@ -1122,7 +1157,7 @@ namespace {{NAMESPACE}}
             if (_length <= 0) _length = data.Length - _start;
             _pos = 4;
             int version = U16();
-            if (version != 3)
+            if (version != 4)
                 throw new InvalidDataException("不支持的二进制版本: " + version);
             Kind = U16();
             int colCount = U16();
@@ -1161,7 +1196,8 @@ namespace {{NAMESPACE}}
                     || c.Tag == TagMapNum || c.Tag == TagListMapNum || c.Tag == TagMapMapNum
                     || c.Tag == TagDedup || c.Tag == TagInt3ShapePosI32 || c.Tag == TagInt3ShapePosI64
                     || c.Tag == TagI32Delta || c.Tag == TagI64Delta
-                    || c.Tag == TagI32Rle || c.Tag == TagI64Rle;
+                    || c.Tag == TagI32Rle || c.Tag == TagI64Rle
+                    || c.Tag == TagGlobalRef;
                 if (c.Packed)
                 {
                     c.PackedBase = ReadI64(Data, c.Offset);
@@ -1219,15 +1255,59 @@ namespace {{NAMESPACE}}
     }
 
     /// <summary>整个项目的二进制包：一组 table payload 的视图，不复制数据。</summary>
+    public sealed class TblBinPool
+    {
+        public byte[] Data;
+        sealed class Entry
+        {
+            public string Type;
+            public int Count;
+            public byte Tag;
+            public int Offset;
+            public int Length;
+            public TblBinColumn Column;
+        }
+        readonly Dictionary<string, Entry> _entries = new Dictionary<string, Entry>();
+
+        public void Add(string type, int count, byte tag, int offset, int length)
+        {
+            _entries[type] = new Entry { Type = type, Count = count, Tag = tag, Offset = offset, Length = length };
+        }
+
+        public TblBinColumn GetColumn(string type)
+        {
+            if (!_entries.TryGetValue(type, out var e))
+                throw new InvalidDataException("全局池缺少类型: " + type);
+            if (e.Column == null)
+            {
+                var c = new TblBinColumn
+                {
+                    Name = type,
+                    Type = type,
+                    Tag = e.Tag,
+                    Offset = e.Offset,
+                    Length = e.Length,
+                    Count = e.Count,
+                };
+                if (TblBinTable.IsPackedTag(c.Tag))
+                {
+                    c.Packed = true;
+                    c.PackedBase = TblBinTable.ReadI64(Data, c.Offset);
+                    c.BitWidth = Data[c.Offset + 8];
+                }
+                e.Column = c;
+            }
+            return e.Column;
+        }
+    }
+
     public sealed class TblBinBundle
     {
         public byte[] Data = Array.Empty<byte>();
+        public readonly TblBinPool Pool = new TblBinPool();
         public readonly List<string> Names = new List<string>();
         readonly Dictionary<string, (int offset, int length)> _entries =
             new Dictionary<string, (int offset, int length)>();
-        readonly Dictionary<int, (int offset, int length)> _byIndex =
-            new Dictionary<int, (int offset, int length)>();
-        readonly Dictionary<int, string> _nameByIndex = new Dictionary<int, string>();
 
         public static TblBinBundle Load(string path) => LoadFromBytes(File.ReadAllBytes(path));
 
@@ -1243,26 +1323,10 @@ namespace {{NAMESPACE}}
             table = null;
             if (!_entries.TryGetValue(name, out var e)) return false;
             table = TblBinTable.LoadFromBytes(Data, e.offset, e.length);
+            table.Pool = Pool;
             return true;
         }
 
-        public bool TryGetTable(int index, out TblBinTable table)
-        {
-            table = null;
-            if (!_byIndex.TryGetValue(index, out var e)) return false;
-            table = TblBinTable.LoadFromBytes(Data, e.offset, e.length);
-            return true;
-        }
-
-        /// <summary>序号 + 期望表名双重校验：序号错位/换包时返回 false，不会加载错表。</summary>
-        public bool TryGetTable(int index, string expectedName, out TblBinTable table)
-        {
-            table = null;
-            if (!_nameByIndex.TryGetValue(index, out var name) || name != expectedName) return false;
-            if (!_byIndex.TryGetValue(index, out var e)) return false;
-            table = TblBinTable.LoadFromBytes(Data, e.offset, e.length);
-            return true;
-        }
 
         void Parse()
         {
@@ -1270,22 +1334,31 @@ namespace {{NAMESPACE}}
                 throw new InvalidDataException("不是 tablet 二进制文件（magic 不匹配）");
             int pos = 4;
             ushort version = TblBinTable.ReadU16(Data, pos); pos += 2;
-            if (version != 3) throw new InvalidDataException("不支持的二进制版本: " + version);
+            if (version != 4) throw new InvalidDataException("不支持的二进制版本: " + version);
             ushort kind = TblBinTable.ReadU16(Data, pos); pos += 2;
             if (kind != TblBinTable.KindBundle)
                 throw new InvalidDataException("不是 bundle（kind=" + kind + "）");
-            int count = TblBinTable.ReadU16(Data, pos); pos += 2;
-            for (int i = 0; i < count; i++)
+            Pool.Data = Data;
+            int poolCount = (int)TblBinTable.ReadU32(Data, pos); pos += 4;
+            for (int i = 0; i < poolCount; i++)
+            {
+                int typeLen = TblBinTable.ReadU16(Data, pos); pos += 2;
+                var type = Encoding.UTF8.GetString(Data, pos, typeLen); pos += typeLen;
+                int count = (int)TblBinTable.ReadU32(Data, pos); pos += 4;
+                byte tag = Data[pos++];
+                int offset = checked((int)TblBinTable.ReadU64(Data, pos)); pos += 8;
+                int length = checked((int)TblBinTable.ReadU64(Data, pos)); pos += 8;
+                Pool.Add(type, count, tag, offset, length);
+            }
+            int nodeCount = TblBinTable.ReadU16(Data, pos); pos += 2;
+            for (int i = 0; i < nodeCount; i++)
             {
                 int len = TblBinTable.ReadU16(Data, pos); pos += 2;
                 var name = Encoding.UTF8.GetString(Data, pos, len); pos += len;
-                int index = TblBinTable.ReadU16(Data, pos); pos += 2;
                 int offset = checked((int)TblBinTable.ReadU64(Data, pos)); pos += 8;
                 int length = checked((int)TblBinTable.ReadU64(Data, pos)); pos += 8;
                 Names.Add(name);
                 _entries[name] = (offset, length);
-                _byIndex[index] = (offset, length);
-                _nameByIndex[index] = name;
             }
         }
     }

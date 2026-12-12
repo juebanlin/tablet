@@ -62,7 +62,7 @@ tablet-cli -w <workdir> --project demo export all -o artifacts/demo
 只要数据：`export data --json`；只要某种代码：`export code --java`。
 C#/Unity 需要二进制数据时：`export data --bin`（整项目 `bin/config.bytes`）或
 `export data --bin-split`（`bin/parts/<Node>.bytes`），两者可同时用；默认只含客户端列（`cs+c`），
-服务端用 `--bin-side server|all`；BIN v3 对所有列先做值去重，唯一值再按类型走 bitpack / shape 字典 / 位置流 / delta / RLE；读取器和实测见 docs/20。
+服务端用 `--bin-side server|all`；BIN v4 对所有列先做值去重，全量包再对跨表相同类型的唯一值做全局池；唯一值按类型走 bitpack / shape 字典 / 位置流 / delta / RLE；读取器和实测见 docs/20。
 
 ## 三、硬规则（写错就一定失败）
 

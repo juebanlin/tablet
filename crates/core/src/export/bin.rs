@@ -33,7 +33,7 @@ use crate::types::{BaseType, Paradigm, SepKey, SeparatorsSection, TblType, TypeP
 use super::{DataFilter, ExportFile, ExportResult, FileStatus};
 
 pub const MAGIC: &[u8; 4] = b"TBLB";
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 pub const KIND_TABLE: u16 = 0;
 pub const KIND_CONSTANT: u16 = 1;
 pub const KIND_BUNDLE: u16 = 2;
@@ -84,6 +84,8 @@ pub const TAG_I32_RLE: u8 = 27;
 pub const TAG_I64_RLE: u8 = 28;
 /// 字符串表：长度按最大长度选 bit 宽，替代 u32 偏移表。
 pub const TAG_STR_PACKED: u8 = 29;
+/// 全量 bundle 的全局池引用：本地唯一值 -> 类型池下标。
+pub const TAG_GLOBAL_REF: u8 = 30;
 
 /// BIN 导出列范围。BIN 主要给客户端，默认 Client；需要服务端时显式选 Server/All。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -207,6 +209,33 @@ fn parse_bool(s: &str) -> bool {
     matches!(s.trim(), "true" | "1")
 }
 
+/// 全量 bundle 的按类型全局池。只在 config.bytes 中使用；split 单表 inline。
+pub(crate) struct BinPool {
+    entries: Vec<PoolEntry>,
+    by_type: std::collections::HashMap<String, usize>,
+    value_ids: Vec<std::collections::HashMap<String, u32>>,
+    used: std::cell::RefCell<std::collections::HashSet<String>>,
+}
+
+struct PoolEntry {
+    type_str: String,
+    count: u32,
+    tag: u8,
+    block: Vec<u8>,
+}
+
+impl BinPool {
+    fn entry(&self, type_str: &str) -> Option<&PoolEntry> {
+        self.by_type.get(type_str).map(|&i| &self.entries[i])
+    }
+    fn value_id(&self, type_str: &str, value: &str) -> Option<u32> {
+        self.by_type.get(type_str).and_then(|&i| self.value_ids[i].get(value).copied())
+    }
+    fn mark_used(&self, type_str: &str) {
+        self.used.borrow_mut().insert(type_str.to_string());
+    }
+}
+
 struct ColSpec {
     name: String,
     type_str: String,
@@ -229,15 +258,25 @@ impl ColSpec {
         values: Vec<String>,
         sep: &SeparatorsSection,
         structs: Option<&std::collections::HashSet<String>>,
+        pool: Option<&BinPool>,
     ) -> Self {
         let t = TblType::parse(&type_str);
         let normal = encode_normal(t.as_ref(), logical_tag, &values, sep, structs);
+        let mut best = (normal.0, normal.1);
         if let Some((tag, block)) = encode_dedup(t.as_ref(), logical_tag, &values, sep, structs) {
-            if block.len() < normal.1.len() {
-                return Self { name, type_str, tag, block };
+            if block.len() < best.1.len() {
+                best = (tag, block);
             }
         }
-        Self { name, type_str, tag: normal.0, block: normal.1 }
+        if let Some(pool) = pool {
+            if let Some((tag, block)) = encode_global_ref(&type_str, &values, pool) {
+                if block.len() < best.1.len() {
+                    pool.mark_used(&type_str);
+                    best = (tag, block);
+                }
+            }
+        }
+        Self { name, type_str, tag: best.0, block: best.1 }
     }
 }
 
@@ -293,6 +332,22 @@ fn encode_dedup(
     if values.len() < 2 {
         return None;
     }
+    let (unique, indexes) = unique_values(values);
+    if unique.len() == values.len() {
+        return None;
+    }
+    let (inner_tag, inner_block) = encode_normal(t, logical_tag, &unique, sep, structs);
+    let (_, index_block) = encode_index_stream(&indexes, bits_needed(unique.len().saturating_sub(1) as i128));
+    let mut out = Vec::with_capacity(10 + inner_block.len() + index_block.len());
+    out.push(inner_tag);
+    out.extend_from_slice(&(unique.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(inner_block.len() as u32).to_le_bytes());
+    out.extend_from_slice(&inner_block);
+    out.extend_from_slice(&index_block);
+    Some((TAG_DEDUP, out))
+}
+
+fn unique_values(values: &[String]) -> (Vec<String>, Vec<u64>) {
     let mut seen = std::collections::HashMap::<&str, u32>::new();
     let mut unique: Vec<String> = Vec::new();
     let mut indexes: Vec<u64> = Vec::with_capacity(values.len());
@@ -306,30 +361,39 @@ fn encode_dedup(
             indexes.push(id as u64);
         }
     }
-    if unique.len() == values.len() {
-        return None;
-    }
-    let (inner_tag, inner_block) = encode_normal(t, logical_tag, &unique, sep, structs);
-    let width = bits_needed(unique.len().saturating_sub(1) as i128);
-    let bits = pack_bits(&indexes, width);
-    let raw_indexes: Vec<i64> = indexes.iter().map(|&x| x as i64).collect();
-    let rle = pack_rle_values(&raw_indexes).unwrap_or_default();
-    let bitpack_len = 1 + 1 + bits.len();
-    let rle_len = 1 + rle.len();
-    let mut out = Vec::with_capacity(10 + inner_block.len() + bitpack_len.min(rle_len));
-    out.push(inner_tag);
-    out.extend_from_slice(&(unique.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(inner_block.len() as u32).to_le_bytes());
-    out.extend_from_slice(&inner_block);
-    if rle_len < bitpack_len {
-        out.push(1);
+    (unique, indexes)
+}
+
+fn encode_index_stream(indexes: &[u64], width: u8) -> (u8, Vec<u8>) {
+    let bits = pack_bits(indexes, width);
+    let raw: Vec<i64> = indexes.iter().map(|&x| x as i64).collect();
+    let rle = pack_rle_values(&raw).unwrap_or_default();
+    if 1 + rle.len() < 1 + 1 + bits.len() {
+        let mut out = vec![1];
         out.extend_from_slice(&rle);
+        (1, out)
     } else {
-        out.push(0);
-        out.push(width);
+        let mut out = vec![0, width];
         out.extend_from_slice(&bits);
+        (0, out)
     }
-    Some((TAG_DEDUP, out))
+}
+
+fn encode_global_ref(type_str: &str, values: &[String], pool: &BinPool) -> Option<(u8, Vec<u8>)> {
+    let entry = pool.entry(type_str)?;
+    let (unique, indexes) = unique_values(values);
+    let mut local_to_pool = Vec::with_capacity(unique.len());
+    for v in &unique {
+        local_to_pool.push(pool.value_id(type_str, v)? as u64);
+    }
+    let pool_width = bits_needed(entry.count.saturating_sub(1) as i128);
+    let (_, index_block) = encode_index_stream(&indexes, bits_needed(unique.len().saturating_sub(1) as i128));
+    let mut out = Vec::with_capacity(5 + pack_bits_len(local_to_pool.len(), pool_width) + index_block.len());
+    out.extend_from_slice(&(unique.len() as u32).to_le_bytes());
+    out.push(pool_width);
+    out.extend_from_slice(&pack_bits(&local_to_pool, pool_width));
+    out.extend_from_slice(&index_block);
+    Some((TAG_GLOBAL_REF, out))
 }
 
 fn has_struct_target(t: &TblType, structs: Option<&std::collections::HashSet<String>>) -> bool {
@@ -1070,7 +1134,7 @@ fn sep_pairs(sep: &SeparatorsSection) -> Vec<(String, String)> {
 
 /// 编码一张 Table（单节点 payload）。
 pub fn encode_table(table: &Table, sep: &SeparatorsSection) -> Vec<u8> {
-    encode_table_with_structs(table, sep, None, BinSide::All)
+    encode_table_with_structs(table, sep, None, BinSide::All, None)
 }
 
 fn encode_table_with_structs(
@@ -1078,6 +1142,7 @@ fn encode_table_with_structs(
     sep: &SeparatorsSection,
     structs: Option<&std::collections::HashSet<String>>,
     side: BinSide,
+    pool: Option<&BinPool>,
 ) -> Vec<u8> {
     let cols: Vec<ColSpec> = table
         .schema
@@ -1092,6 +1157,7 @@ fn encode_table_with_structs(
             table.records.iter().map(|r| r.get(ci).cloned().unwrap_or_default()).collect(),
             sep,
             structs,
+            pool,
         ))
         .collect();
     encode_payload(
@@ -1188,63 +1254,125 @@ fn encode_constant_side(constant: &Constant, sep: &SeparatorsSection, side: BinS
 }
 
 /// 编码整个项目的 bundle（节点名排序，保证字节稳定）。
-pub fn encode_bundle(mut entries: Vec<(String, u16, Vec<u8>)>) -> Vec<u8> {
+pub fn encode_bundle(mut entries: Vec<(String, Vec<u8>)>, pool: Option<&BinPool>) -> Vec<u8> {
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let header = |offsets: &[(u64, u64)]| -> Vec<u8> {
+    let used: Vec<&PoolEntry> = if let Some(pool) = pool {
+        let used = pool.used.borrow();
+        let mut v: Vec<&PoolEntry> = pool
+            .entries
+            .iter()
+            .filter(|e| used.contains(&e.type_str))
+            .collect();
+        v.sort_by(|a, b| a.type_str.cmp(&b.type_str));
+        v
+    } else {
+        Vec::new()
+    };
+    let header = |pool_offsets: &[(u64, u64)], node_offsets: &[(u64, u64)]| -> Vec<u8> {
         let mut h = Vec::new();
         h.extend_from_slice(MAGIC);
         push_u16(&mut h, VERSION);
         push_u16(&mut h, KIND_BUNDLE);
+        push_u32(&mut h, used.len() as u32);
+        for (i, e) in used.iter().enumerate() {
+            push_str(&mut h, &e.type_str);
+            push_u32(&mut h, e.count);
+            h.push(e.tag);
+            push_u64(&mut h, pool_offsets[i].0);
+            push_u64(&mut h, pool_offsets[i].1);
+        }
         push_u16(&mut h, entries.len() as u16);
-        for (i, (name, index, _)) in entries.iter().enumerate() {
+        for (i, (name, _)) in entries.iter().enumerate() {
             push_str(&mut h, name);
-            push_u16(&mut h, *index);
-            push_u64(&mut h, offsets[i].0);
-            push_u64(&mut h, offsets[i].1);
+            push_u64(&mut h, node_offsets[i].0);
+            push_u64(&mut h, node_offsets[i].1);
         }
         h
     };
-    let zeros: Vec<(u64, u64)> = vec![(0, 0); entries.len()];
-    let mut cur = header(&zeros).len() as u64;
-    let mut offsets = Vec::with_capacity(entries.len());
-    for (_, _, payload) in &entries {
-        offsets.push((cur, payload.len() as u64));
+    let zeros_pool: Vec<(u64, u64)> = vec![(0, 0); used.len()];
+    let zeros_nodes: Vec<(u64, u64)> = vec![(0, 0); entries.len()];
+    let mut cur = header(&zeros_pool, &zeros_nodes).len() as u64;
+    let mut pool_offsets = Vec::with_capacity(used.len());
+    for e in &used {
+        pool_offsets.push((cur, e.block.len() as u64));
+        cur += e.block.len() as u64;
+    }
+    let mut node_offsets = Vec::with_capacity(entries.len());
+    for (_, payload) in &entries {
+        node_offsets.push((cur, payload.len() as u64));
         cur += payload.len() as u64;
     }
-    let mut out = header(&offsets);
-    for (_, _, payload) in entries {
+    let mut out = header(&pool_offsets, &node_offsets);
+    for e in &used {
+        out.extend_from_slice(&e.block);
+    }
+    for (_, payload) in entries {
         out.extend_from_slice(&payload);
     }
     out
 }
-
-/// 全项目节点序号：按名称排序后固定，数据与生成代码共用。
-pub(crate) fn bin_index_map(project: &Project) -> std::collections::HashMap<String, u16> {
-    let mut names = Vec::new();
+fn build_bin_pool(
+    project: &Project,
+    filter: &DataFilter,
+    structs: &std::collections::HashSet<String>,
+) -> BinPool {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    let sep = &project.schema.separators;
+    // 先统计每个 (type, value) 出现在多少个列里；只池化跨列重复的值。
+    let mut freq: BTreeMap<String, HashMap<String, u32>> = BTreeMap::new();
     for group in &project.groups {
-        for table in &group.tables {
-            if !table.deleted {
-                names.push(table.name.clone());
-            }
+        if !filter.matches_group(&group.name) {
+            continue;
         }
-        for constant in &group.constants {
-            if !constant.deleted {
-                names.push(constant.name.clone());
+        for table in &group.tables {
+            if table.deleted || !filter.matches_node(&table.name) {
+                continue;
+            }
+            for (ci, f) in table.schema.fields.iter().enumerate() {
+                if !include_field(f, filter.bin_side) {
+                    continue;
+                }
+                let mut seen = HashSet::new();
+                for r in &table.records {
+                    let v = r.get(ci).cloned().unwrap_or_default();
+                    if seen.insert(v.clone()) {
+                        *freq.entry(f.tbl_type.clone()).or_default().entry(v).or_insert(0) += 1;
+                    }
+                }
             }
         }
     }
-    names.sort();
-    names
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| (name, i as u16))
-        .collect()
+    let mut entries = Vec::new();
+    let mut by_type = HashMap::new();
+    let mut value_ids = Vec::new();
+    for (type_str, counts) in freq {
+        let mut values = Vec::new();
+        let mut ids = HashMap::new();
+        for (value, count) in counts {
+            if count >= 2 {
+                let id = values.len() as u32;
+                ids.insert(value.clone(), id);
+                values.push(value);
+            }
+        }
+        if values.is_empty() {
+            continue;
+        }
+        let t = TblType::parse(&type_str);
+        let logical_tag = tag_of_with_structs(t.as_ref(), Some(structs));
+        let (tag, block) = encode_normal(t.as_ref(), logical_tag, &values, sep, Some(structs));
+        by_type.insert(type_str.clone(), entries.len());
+        entries.push(PoolEntry { type_str, count: values.len() as u32, tag, block });
+        value_ids.push(ids);
+    }
+    BinPool { entries, by_type, value_ids, used: std::cell::RefCell::new(std::collections::HashSet::new()) }
 }
 
 fn collect_table_payloads(
     project: &Project,
     filter: &DataFilter,
-) -> Vec<(String, u16, Vec<u8>)> {
+    pool: Option<&BinPool>,
+) -> Vec<(String, Vec<u8>)> {
     let sep = &project.schema.separators;
     let structs: std::collections::HashSet<String> = project
         .groups
@@ -1253,7 +1381,6 @@ fn collect_table_payloads(
         .filter(|s| !s.deleted)
         .map(|s| s.name.clone())
         .collect();
-    let index = bin_index_map(project);
     let mut entries = Vec::new();
     for group in &project.groups {
         if !filter.matches_group(&group.name) {
@@ -1263,15 +1390,13 @@ fn collect_table_payloads(
             if table.deleted || !filter.matches_node(&table.name) {
                 continue;
             }
-            let idx = *index.get(&table.name).unwrap_or(&0);
-            entries.push((table.name.clone(), idx, encode_table_with_structs(table, sep, Some(&structs), filter.bin_side)));
+            entries.push((table.name.clone(), encode_table_with_structs(table, sep, Some(&structs), filter.bin_side, pool)));
         }
         for constant in &group.constants {
             if constant.deleted || !filter.matches_node(&constant.name) {
                 continue;
             }
-            let idx = *index.get(&constant.name).unwrap_or(&0);
-            entries.push((constant.name.clone(), idx, encode_constant_side(constant, sep, filter.bin_side)));
+            entries.push((constant.name.clone(), encode_constant_side(constant, sep, filter.bin_side)));
         }
     }
     entries
@@ -1295,16 +1420,25 @@ fn bin_output_dir(project: &Project) -> std::path::PathBuf {
 /// 单文件模式：整项目一个 `<data_output>/bin/config.bytes`。
 pub fn export_all_bin(project: &Project, filter: &DataFilter) -> Result<ExportResult> {
     let output_dir = bin_output_dir(project);
-    let bundle = encode_bundle(collect_table_payloads(project, filter));
+    let structs: std::collections::HashSet<String> = project
+        .groups
+        .iter()
+        .flat_map(|g| g.structs.iter())
+        .filter(|s| !s.deleted)
+        .map(|s| s.name.clone())
+        .collect();
+    let pool = build_bin_pool(project, filter, &structs);
+    let entries = collect_table_payloads(project, filter, Some(&pool));
+    let bundle = encode_bundle(entries, Some(&pool));
     write_bin_dir(&output_dir, vec![(output_dir.join(BUNDLE_FILE), bundle)])
 }
 
 /// 多文件模式：每节点一个 `<Node>.bytes`，内容与 bundle 里的单个 payload 完全一致。
 pub fn export_all_bin_parts(project: &Project, filter: &DataFilter) -> Result<ExportResult> {
     let output_dir = bin_parts_dir(project);
-    let files = collect_table_payloads(project, filter)
+    let files = collect_table_payloads(project, filter, None)
         .into_iter()
-        .map(|(name, _index, payload)| (output_dir.join(format!("{}.bytes", name)), payload))
+        .map(|(name, payload)| (output_dir.join(format!("{}.bytes", name)), payload))
         .collect();
     write_bin_dir(&output_dir, files)
 }
@@ -1630,11 +1764,11 @@ mod tests {
         t.schema.fields[3].export = Export::ClientServer;
         t.schema.fields[4].export = Export::None;
         let sep = SeparatorsSection::default();
-        let bytes = encode_table_with_structs(&t, &sep, None, BinSide::Client);
+        let bytes = encode_table_with_structs(&t, &sep, None, BinSide::Client, None);
         let (_, hash, names, _) = decode(&bytes);
         assert_eq!(names, vec!["id", "name", "ok"]);
         assert_eq!(hash, schema_hash_table_with_structs_side(&t, None, BinSide::Client));
-        let server = encode_table_with_structs(&t, &sep, None, BinSide::Server);
+        let server = encode_table_with_structs(&t, &sep, None, BinSide::Server, None);
         let (_, _, names, _) = decode(&server);
         assert_eq!(names, vec!["id", "hp", "ok"]);
     }
@@ -1678,16 +1812,16 @@ mod tests {
         let mut t2 = t.clone();
         t2.name = "Other".into();
         let b = encode_table(&t2, &sep);
-        let bundle = encode_bundle(vec![("Hero".into(), 0, a.clone()), ("Other".into(), 1, b.clone())]);
+        let bundle = encode_bundle(vec![("Hero".into(), a.clone()), ("Other".into(), b.clone())], None);
         assert_eq!(&bundle[0..4], MAGIC);
         let mut p = 4;
         assert_eq!(u16_at(&bundle, &mut p), VERSION);
         assert_eq!(u16_at(&bundle, &mut p), KIND_BUNDLE);
+        assert_eq!(u32_at(&bundle, &mut p), 0);
         assert_eq!(u16_at(&bundle, &mut p), 2);
         let mut entries = Vec::new();
         for _ in 0..2 {
             let name = str_at(&bundle, &mut p);
-            let _index = u16_at(&bundle, &mut p);
             let off = u64_at(&bundle, &mut p) as usize;
             let len = u64_at(&bundle, &mut p) as usize;
             entries.push((name, off, len));
