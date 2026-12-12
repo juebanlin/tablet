@@ -454,6 +454,7 @@ Flat Struct 只能包含标量 / 枚举 / 表引用
   - 不展示 `txt`、Tuple / List / Map / Set、Struct 引用。
 - JSON Struct 的类型选择器不额外限制（含 `str` / `txt`、复合类型与 Struct 引用）。
 - Struct 字段名按 Table 列 / Constant 属性名规则校验；错误会标在网格对应格并阻断保存。
+- 表列 `@Struct` / `@JsonStruct` / `List<@Struct>` / `List<@JsonStruct>` 的值是结构体原文，不是 int id；GUI 中按原始文本编辑，不打开引用选择器。
 - 保存前全量重校验覆盖 Struct；非法字段类型或关键字字段名会进入问题面板，保存返回失败。
 
 ## 7. 实施路线

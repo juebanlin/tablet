@@ -285,21 +285,31 @@ fn gen_struct_header(st: &StructDef, ns: &str, enum_names: &HashSet<String>, str
     writeln!(s, "#include <nlohmann/json.hpp>").unwrap();
     writeln!(s, "#endif").unwrap();
     let mut deps = std::collections::BTreeSet::new();
+    let mut enum_deps = std::collections::BTreeSet::new();
     for f in &st.fields {
         if let Some(t) = TblType::parse(&f.tbl_type) {
             for target in t.ref_targets() {
                 if target != st.name && structs.contains(target) { deps.insert(target.to_string()); }
+                if enum_names.contains(target) { enum_deps.insert(target.to_string()); }
             }
         }
     }
     for dep in deps { writeln!(s, "#include \"{}Struct.h\"", dep).unwrap(); }
+    for dep in enum_deps { writeln!(s, "#include \"{}Enum.h\"", dep).unwrap(); }
     writeln!(s, "namespace {} {{", ns).unwrap();
     writeln!(s, "struct {} {{", cls).unwrap();
     for f in &st.fields {
         writeln!(s, "    {} {} = {{}};", cpp_field_type_structs(&f.tbl_type, enum_names, structs), to_camel_case(&f.name)).unwrap();
     }
     writeln!(s, "}};").unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "inline {} parse_{}StructJson(const std::string& raw, const SepConfig& sep);", cls, st.name).unwrap();
+    }
     writeln!(s, "inline {} parse_{}StructWithSep(const std::string& raw, const SepConfig& sep, const std::string& fieldSep) {{", cls, st.name).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "    (void)fieldSep;").unwrap();
+        writeln!(s, "    return parse_{}StructJson(raw, sep);", st.name).unwrap();
+    } else {
     writeln!(s, "    auto p = tbl_splitn(raw, fieldSep, {});", st.fields.len()).unwrap();
     writeln!(s, "    {} o;", cls).unwrap();
     for (i, f) in st.fields.iter().enumerate() {
@@ -318,8 +328,13 @@ fn gen_struct_header(st: &StructDef, ns: &str, enum_names: &HashSet<String>, str
         }
     }
     writeln!(s, "    return o;").unwrap();
+    }
     writeln!(s, "}}").unwrap();
-    writeln!(s, "inline {} parse_{}Struct(const std::string& raw, const SepConfig& sep) {{ return parse_{}StructWithSep(raw, sep, sep.struct_field); }}", cls, st.name, st.name).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "inline {} parse_{}Struct(const std::string& raw, const SepConfig& sep) {{ return parse_{}StructJson(raw, sep); }}", cls, st.name, st.name).unwrap();
+    } else {
+        writeln!(s, "inline {} parse_{}Struct(const std::string& raw, const SepConfig& sep) {{ return parse_{}StructWithSep(raw, sep, sep.struct_field); }}", cls, st.name, st.name).unwrap();
+    }
     writeln!(s, "inline {} parse_{}StructJson(const std::string& raw, const SepConfig& sep) {{", cls, st.name).unwrap();
     writeln!(s, "#ifdef TBL_JSON_LIB_NLOHMANN").unwrap();
     writeln!(s, "    auto j = nlohmann::json::parse(raw);").unwrap();

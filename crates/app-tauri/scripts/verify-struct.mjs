@@ -113,6 +113,20 @@ const icons = await evalJs(`(() => {
 })()`);
 check("树图标统一 🧩", icons.length === 2 && icons.every((t) => t.includes("🧩")), icons);
 
+// 1.1 Struct 表列按普通文本编辑，不打开引用选择器（值不是 int id）。
+await evalJs(`(async () => {
+  await __tt.runOp('new_node', { project: 'demo', group: 'struct_test', kind: 'table', name: 'StructTable', fmt: 'v3' });
+  await __tt.runOp('select_node', { project: 'demo', kind: 'table', group: 'struct_test', name: 'StructTable' });
+  await __tt.runOp('insert_column', { at: 1 });
+  await __tt.runOp('commit_header', { headerRow: 2, col: 1, value: '@FlatBox' });
+  return true;
+})()`);
+const structCol = await evalJs(`({
+  kinds: __tt.state.snapshot.grid.kinds,
+  refCols: __tt.state.snapshot.grid.ref_cols
+})`);
+check("Struct 表列按文本编辑", structCol.kinds[1] === "text" && structCol.refCols[1] == null, structCol);
+
 // 2. flat 类型选择器过滤；JSON 不限制。
 await evalJs(`(async () => { __tt.selectTree('struct', 'demo', 'struct_test', 'FlatBox'); await new Promise(r => setTimeout(r, 500)); return true; })()`);
 const flatPick = await openTypePicker();

@@ -1359,6 +1359,12 @@ impl Backend {
         let names: Vec<String> = fields.iter().map(|f| f.label().to_string()).collect();
 
         let date_cols: Vec<bool> = fields.iter().map(|f| date::is_date_type(&f.tbl_type)).collect();
+        // Struct 列的值不是 int id，不能当引用列打开引用选择器；按原始文本编辑。
+        let struct_names: std::collections::HashSet<String> = self
+            .engine
+            .active()
+            .map(|p| p.groups.iter().flat_map(|g| g.structs.iter()).filter(|s| !s.deleted).map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
         let mut kinds = Vec::with_capacity(fields.len());
         for (i, f) in fields.iter().enumerate() {
             kinds.push(if f.is_aux() {
@@ -1367,7 +1373,9 @@ impl Backend {
                 "text".to_string() // id 列数据可编辑（输入新行），表头才是只读
             } else if date_cols[i] {
                 "date".to_string()
-            } else if is_ref_type(&f.tbl_type) {
+            } else if is_ref_type(&f.tbl_type)
+                && ref_target_of(&f.tbl_type).is_none_or(|(t, _)| !struct_names.contains(&t))
+            {
                 "ref".to_string()
             } else {
                 "text".to_string()
@@ -1452,7 +1460,7 @@ impl Backend {
         let mut ref_seps = Vec::with_capacity(fields.len());
         for f in fields {
             match ref_target_of(&f.tbl_type) {
-                Some((target, multi)) if !f.is_aux() => {
+                Some((target, multi)) if !f.is_aux() && !struct_names.contains(&target) => {
                     ref_cols.push(Some(target));
                     ref_list.push(multi);
                     ref_seps.push(if multi {

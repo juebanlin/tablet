@@ -449,7 +449,9 @@ fn gen_struct_file(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, stru
     writeln!(s).unwrap();
     writeln!(s, "import (").unwrap();
     writeln!(s, "\t\"encoding/json\"").unwrap();
-    writeln!(s, "\t\"strings\"").unwrap();
+    if st.encoding == crate::model::StructEncoding::Flat {
+        writeln!(s, "\t\"strings\"").unwrap();
+    }
     writeln!(s, ")").unwrap();
     writeln!(s).unwrap();
     writeln!(s, "type {} struct {{", cls).unwrap();
@@ -458,12 +460,20 @@ fn gen_struct_file(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, stru
     }
     writeln!(s, "}}").unwrap();
     writeln!(s).unwrap();
-    // flat parse
+    // flat parse：JSON Struct 不走字段串入口，统一委托给 JSON 解析。
     writeln!(s, "func parse{}Struct(raw string, sep SepConfig) {} {{", st.name, cls).unwrap();
-    writeln!(s, "\treturn parse{}StructWithSep(raw, sep, sep.StructField)", st.name).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "\treturn parse{}StructJson(raw, sep)", st.name).unwrap();
+    } else {
+        writeln!(s, "\treturn parse{}StructWithSep(raw, sep, sep.StructField)", st.name).unwrap();
+    }
     writeln!(s, "}}").unwrap();
     writeln!(s).unwrap();
     writeln!(s, "func parse{}StructWithSep(raw string, sep SepConfig, fieldSep string) {} {{", st.name, cls).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "\t_ = fieldSep").unwrap();
+        writeln!(s, "\treturn parse{}StructJson(raw, sep)", st.name).unwrap();
+    } else {
     writeln!(s, "\tparts := strings.Split(raw, fieldSep)").unwrap();
     writeln!(s, "\tvar o {}", cls).unwrap();
     for (i, f) in st.fields.iter().enumerate() {
@@ -482,6 +492,7 @@ fn gen_struct_file(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, stru
         }
     }
     writeln!(s, "\treturn o").unwrap();
+    }
     writeln!(s, "}}").unwrap();
     writeln!(s).unwrap();
     // json parse

@@ -296,6 +296,10 @@ fn gen_struct_class(st: &StructDef, ns: &str, enum_names: &HashSet<String>, stru
         writeln!(s, "        public static {} Parse(string raw, SepConfig sep) => ParseWithSep(raw, sep, sep.StructField);", cls).unwrap();
     }
     writeln!(s, "        public static {} ParseWithSep(string raw, SepConfig sep, string fieldSep) {{", cls).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        writeln!(s, "            return ParseJson(TblJson.ParseObject(raw), sep);").unwrap();
+        writeln!(s, "        }}").unwrap();
+    } else {
     writeln!(s, "            var p = TblParse.SplitN(raw, fieldSep, {});", st.fields.len()).unwrap();
     writeln!(s, "            var o = new {}();", cls).unwrap();
     for (i, f) in st.fields.iter().enumerate() {
@@ -318,6 +322,7 @@ fn gen_struct_class(st: &StructDef, ns: &str, enum_names: &HashSet<String>, stru
     }
     writeln!(s, "            return o;").unwrap();
     writeln!(s, "        }}").unwrap();
+    }
     writeln!(s, "        public static {} ParseJson(Dictionary<string, object> m, SepConfig sep) {{", cls).unwrap();
     writeln!(s, "            var o = new {}();", cls).unwrap();
     for f in &st.fields {

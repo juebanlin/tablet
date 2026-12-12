@@ -103,6 +103,15 @@ fn gen_struct_class(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, str
     writeln!(s, "import java.util.regex.Pattern;").unwrap();
     writeln!(s, "import {}.SepConfig;", pkg).unwrap();
     writeln!(s, "import {}.SimpleJsonParser;", pkg).unwrap();
+    let mut enum_deps = std::collections::BTreeSet::new();
+    for f in &st.fields {
+        if let Some(t) = TblType::parse(&f.tbl_type) {
+            for target in t.ref_targets() {
+                if enum_names.contains(target) { enum_deps.insert(target.to_string()); }
+            }
+        }
+    }
+    for e in enum_deps { writeln!(s, "import {}.tpl.{}Enum;", pkg, e).unwrap(); }
     writeln!(s).unwrap();
     writeln!(s, "public final class {} {{", cls).unwrap();
     for f in &st.fields {
@@ -120,6 +129,11 @@ fn gen_struct_class(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, str
         writeln!(s, "    }}").unwrap();
     }
     writeln!(s, "    public static {} parseWithSep(String raw, SepConfig sep, String fieldSep) {{", cls).unwrap();
+    if st.encoding == crate::model::StructEncoding::Json {
+        // JSON Struct 的字段串形态不参与 ParseWithSep；保留入口并委托给 JSON 解析。
+        writeln!(s, "        return parseJson(new SimpleJsonParser().parseObject(raw));").unwrap();
+        writeln!(s, "    }}").unwrap();
+    } else {
     writeln!(s, "        String[] p = raw.split(Pattern.quote(fieldSep), -1);").unwrap();
     writeln!(s, "        {} o = new {}();", cls, cls).unwrap();
     for (i, f) in st.fields.iter().enumerate() {
@@ -140,7 +154,7 @@ fn gen_struct_class(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, str
             Paradigm::Ref => {
                 if let Some(name) = t.ref_name.as_deref() {
                     if enum_names.contains(name) {
-                        writeln!(s, "        o.{} = p.length > {} ? {}.fromId(Integer.parseInt(p[{}].trim())) : null;", camel, i, name, i).unwrap();
+                        writeln!(s, "        o.{} = p.length > {} ? {}Enum.fromId(Integer.parseInt(p[{}].trim())) : null;", camel, i, name, i).unwrap();
                     } else {
                         writeln!(s, "        o.{} = p.length > {} ? Integer.parseInt(p[{}].trim()) : 0;", camel, i, i).unwrap();
                     }
@@ -151,6 +165,7 @@ fn gen_struct_class(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, str
     }
     writeln!(s, "        return o;").unwrap();
     writeln!(s, "    }}").unwrap();
+    }
     writeln!(s, "    public static java.util.List<{}> parseList(String raw, SepConfig sep) {{", cls).unwrap();
     writeln!(s, "        java.util.List<{}> out = new java.util.ArrayList<>();", cls).unwrap();
     writeln!(s, "        if (raw == null || raw.isEmpty()) return out;").unwrap();
@@ -185,7 +200,7 @@ fn gen_struct_class(st: &StructDef, pkg: &str, enum_names: &HashSet<String>, str
                     if structs.contains(name) {
                         writeln!(s, "        o.{} = {}Struct.parseJson((Map<String,Object>) m.get(\"{}\" ));", camel, name, key).unwrap();
                     } else if enum_names.contains(name) {
-                        writeln!(s, "        o.{} = {}.fromId(((Number) m.get(\"{}\" )).intValue());", camel, name, key).unwrap();
+                        writeln!(s, "        o.{} = {}Enum.fromId(((Number) m.get(\"{}\" )).intValue());", camel, name, key).unwrap();
                     } else {
                         writeln!(s, "        o.{} = ((Number) m.get(\"{}\" )).intValue();", camel, key).unwrap();
                     }
