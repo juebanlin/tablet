@@ -33,7 +33,7 @@ use crate::types::{BaseType, Paradigm, SepKey, SeparatorsSection, TblType, TypeP
 use super::{DataFilter, ExportFile, ExportResult, FileStatus};
 
 pub const MAGIC: &[u8; 4] = b"TBLB";
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const KIND_TABLE: u16 = 0;
 pub const KIND_CONSTANT: u16 = 1;
 pub const KIND_BUNDLE: u16 = 2;
@@ -71,6 +71,19 @@ pub const TAG_MAP_NUM: u8 = 19;
 pub const TAG_LIST_MAP_NUM: u8 = 20;
 /// Map<K1, Map<K2,V>>：外键/内键/值三条 bitpack 流。
 pub const TAG_MAP_MAP_NUM: u8 = 21;
+/// 通用列级值去重：inner_tag + 唯一值块 + 行索引。
+pub const TAG_DEDUP: u8 = 22;
+/// 3D 数值数组：shape 字典 + 叶子按最内层位置分流 + 位置内字典。
+pub const TAG_INT3_SHAPE_POS_I32: u8 = 23;
+pub const TAG_INT3_SHAPE_POS_I64: u8 = 24;
+/// 整数列 delta：first i64 + delta_base i64 + width u8 + packed deltas。
+pub const TAG_I32_DELTA: u8 = 25;
+pub const TAG_I64_DELTA: u8 = 26;
+/// 整数列 RLE：run_count + 值流 + 长度流。
+pub const TAG_I32_RLE: u8 = 27;
+pub const TAG_I64_RLE: u8 = 28;
+/// 字符串表：长度按最大长度选 bit 宽，替代 u32 偏移表。
+pub const TAG_STR_PACKED: u8 = 29;
 
 /// BIN 导出列范围。BIN 主要给客户端，默认 Client；需要服务端时显式选 Server/All。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -208,7 +221,7 @@ impl ColSpec {
         Self { name, type_str, tag, block }
     }
 
-    /// 表列：优先把三层数值数组编码为形状 + bitpack 叶子。
+    /// 表列：先算正常编码，再算通用去重编码，取实际字节更小者。
     fn new_typed(
         name: String,
         type_str: String,
@@ -217,35 +230,106 @@ impl ColSpec {
         sep: &SeparatorsSection,
         structs: Option<&std::collections::HashSet<String>>,
     ) -> Self {
-        if let Some(t) = TblType::parse(&type_str) {
-            if !has_struct_target(&t, structs) {
-                let encoded = match t.paradigm {
-                    Paradigm::List => encode_num1(&t, &values, &sep.list),
-                    Paradigm::Set => encode_num1(&t, &values, &sep.set),
-                    Paradigm::Tuple2 => encode_tuple(&t, 2, &values, &sep.tuple2),
-                    Paradigm::Tuple3 => encode_tuple(&t, 3, &values, &sep.tuple3),
-                    Paradigm::Tuple4 => encode_tuple(&t, 4, &values, &sep.tuple4),
-                    Paradigm::ListTuple2 => encode_list_tuple(&t, 2, &values, &sep.list_tuple2.list, &sep.list_tuple2.tuple),
-                    Paradigm::ListTuple3 => encode_list_tuple(&t, 3, &values, &sep.list_tuple3.list, &sep.list_tuple3.tuple),
-                    Paradigm::ListTuple4 => encode_list_tuple(&t, 4, &values, &sep.list_tuple4.list, &sep.list_tuple4.tuple),
-                    Paradigm::ListList => encode_num2(&t, &values, sep),
-                    Paradigm::ListListList => encode_int3(&t, &values, sep),
-                    Paradigm::Map => encode_map_num(&t, &values, &sep.map.entry, &sep.map.kv, None),
-                    Paradigm::MapTuple2 => encode_map_num(&t, &values, &sep.map_tuple2.entry, &sep.map_tuple2.kv, Some(&sep.map_tuple2.tuple)),
-                    Paradigm::MapTuple3 => encode_map_num(&t, &values, &sep.map_tuple3.entry, &sep.map_tuple3.kv, Some(&sep.map_tuple3.tuple)),
-                    Paradigm::MapTuple4 => encode_map_num(&t, &values, &sep.map_tuple4.entry, &sep.map_tuple4.kv, Some(&sep.map_tuple4.tuple)),
-                    Paradigm::MapList => encode_map_list(&t, &values, sep),
-                    Paradigm::ListMap => encode_list_map(&t, &values, &sep.list_map),
-                    Paradigm::MapMap => encode_map_map(&t, &values, &sep.map_map),
-                    _ => None,
-                };
-                if let Some((tag, block)) = encoded {
-                    return Self { name, type_str, tag, block };
-                }
+        let t = TblType::parse(&type_str);
+        let normal = encode_normal(t.as_ref(), logical_tag, &values, sep, structs);
+        if let Some((tag, block)) = encode_dedup(t.as_ref(), logical_tag, &values, sep, structs) {
+            if block.len() < normal.1.len() {
+                return Self { name, type_str, tag, block };
             }
         }
-        Self::new(name, type_str, logical_tag, values)
+        Self { name, type_str, tag: normal.0, block: normal.1 }
     }
+}
+
+/// 正常编码：按类型走 typed 编码，失败则退回标量/原文本。
+fn encode_normal(
+    t: Option<&TblType>,
+    logical_tag: u8,
+    values: &[String],
+    sep: &SeparatorsSection,
+    structs: Option<&std::collections::HashSet<String>>,
+) -> (u8, Vec<u8>) {
+    if let Some(t) = t {
+        if !has_struct_target(t, structs) {
+            if let Some(encoded) = encode_typed(t, values, sep) {
+                return encoded;
+            }
+        }
+    }
+    encode_column(logical_tag, values)
+}
+
+fn encode_typed(t: &TblType, values: &[String], sep: &SeparatorsSection) -> Option<(u8, Vec<u8>)> {
+    match t.paradigm {
+        Paradigm::List => encode_num1(t, values, &sep.list),
+        Paradigm::Set => encode_num1(t, values, &sep.set),
+        Paradigm::Tuple2 => encode_tuple(t, 2, values, &sep.tuple2),
+        Paradigm::Tuple3 => encode_tuple(t, 3, values, &sep.tuple3),
+        Paradigm::Tuple4 => encode_tuple(t, 4, values, &sep.tuple4),
+        Paradigm::ListTuple2 => encode_list_tuple(t, 2, values, &sep.list_tuple2.list, &sep.list_tuple2.tuple),
+        Paradigm::ListTuple3 => encode_list_tuple(t, 3, values, &sep.list_tuple3.list, &sep.list_tuple3.tuple),
+        Paradigm::ListTuple4 => encode_list_tuple(t, 4, values, &sep.list_tuple4.list, &sep.list_tuple4.tuple),
+        Paradigm::ListList => encode_num2(t, values, sep),
+        Paradigm::ListListList => encode_int3_best(t, values, sep),
+        Paradigm::Map => encode_map_num(t, values, &sep.map.entry, &sep.map.kv, None),
+        Paradigm::MapTuple2 => encode_map_num(t, values, &sep.map_tuple2.entry, &sep.map_tuple2.kv, Some(&sep.map_tuple2.tuple)),
+        Paradigm::MapTuple3 => encode_map_num(t, values, &sep.map_tuple3.entry, &sep.map_tuple3.kv, Some(&sep.map_tuple3.tuple)),
+        Paradigm::MapTuple4 => encode_map_num(t, values, &sep.map_tuple4.entry, &sep.map_tuple4.kv, Some(&sep.map_tuple4.tuple)),
+        Paradigm::MapList => encode_map_list(t, values, sep),
+        Paradigm::ListMap => encode_list_map(t, values, &sep.list_map),
+        Paradigm::MapMap => encode_map_map(t, values, &sep.map_map),
+        _ => None,
+    }
+}
+
+/// 通用列级去重：相同值只存一份，行存 bitpack 索引。
+fn encode_dedup(
+    t: Option<&TblType>,
+    logical_tag: u8,
+    values: &[String],
+    sep: &SeparatorsSection,
+    structs: Option<&std::collections::HashSet<String>>,
+) -> Option<(u8, Vec<u8>)> {
+    if values.len() < 2 {
+        return None;
+    }
+    let mut seen = std::collections::HashMap::<&str, u32>::new();
+    let mut unique: Vec<String> = Vec::new();
+    let mut indexes: Vec<u64> = Vec::with_capacity(values.len());
+    for v in values {
+        if let Some(&id) = seen.get(v.as_str()) {
+            indexes.push(id as u64);
+        } else {
+            let id = unique.len() as u32;
+            seen.insert(v.as_str(), id);
+            unique.push(v.clone());
+            indexes.push(id as u64);
+        }
+    }
+    if unique.len() == values.len() {
+        return None;
+    }
+    let (inner_tag, inner_block) = encode_normal(t, logical_tag, &unique, sep, structs);
+    let width = bits_needed(unique.len().saturating_sub(1) as i128);
+    let bits = pack_bits(&indexes, width);
+    let raw_indexes: Vec<i64> = indexes.iter().map(|&x| x as i64).collect();
+    let rle = pack_rle_values(&raw_indexes).unwrap_or_default();
+    let bitpack_len = 1 + 1 + bits.len();
+    let rle_len = 1 + rle.len();
+    let mut out = Vec::with_capacity(10 + inner_block.len() + bitpack_len.min(rle_len));
+    out.push(inner_tag);
+    out.extend_from_slice(&(unique.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(inner_block.len() as u32).to_le_bytes());
+    out.extend_from_slice(&inner_block);
+    if rle_len < bitpack_len {
+        out.push(1);
+        out.extend_from_slice(&rle);
+    } else {
+        out.push(0);
+        out.push(width);
+        out.extend_from_slice(&bits);
+    }
+    Some((TAG_DEDUP, out))
 }
 
 fn has_struct_target(t: &TblType, structs: Option<&std::collections::HashSet<String>>) -> bool {
@@ -425,11 +509,13 @@ fn encode_map_map(
     let (ob, ow, obits) = pack_stream(&outer_keys);
     let (ib, iw, ibits) = pack_stream(&inner_keys);
     let (vb, vw, vbits) = pack_stream(&vals);
+    let (count_width, count_bits) = pack_counts(&counts);
     let mut out = Vec::new();
     out.extend_from_slice(&ob.to_le_bytes()); out.push(ow);
     out.extend_from_slice(&ib.to_le_bytes()); out.push(iw);
     out.extend_from_slice(&vb.to_le_bytes()); out.push(vw);
-    for n in &counts { out.extend_from_slice(&n.to_le_bytes()); }
+    out.push(count_width);
+    out.extend_from_slice(&count_bits);
     out.extend_from_slice(&obits);
     out.extend_from_slice(&ibits);
     out.extend_from_slice(&vbits);
@@ -440,10 +526,12 @@ fn encode_map_map(
 fn pack_two_streams(keys: &[i64], vals: &[i64], counts: &[u32]) -> Vec<u8> {
     let (kb, kw, kbits) = pack_stream(keys);
     let (vb, vw, vbits) = pack_stream(vals);
+    let (count_width, count_bits) = pack_counts(counts);
     let mut out = Vec::new();
     out.extend_from_slice(&kb.to_le_bytes()); out.push(kw);
     out.extend_from_slice(&vb.to_le_bytes()); out.push(vw);
-    for n in counts { out.extend_from_slice(&n.to_le_bytes()); }
+    out.push(count_width);
+    out.extend_from_slice(&count_bits);
     out.extend_from_slice(&kbits);
     out.extend_from_slice(&vbits);
     out
@@ -489,13 +577,15 @@ fn encode_map_list(t: &TblType, values: &[String], sep: &SeparatorsSection) -> O
     let (kb, kw, kbits) = pack_stream(&keys);
     let (vb, vw, vbits) = pack_stream(&vals);
     let _ = (key64, val64);
+    let (count_width, count_bits) = pack_counts(&counts);
     let mut out = Vec::new();
     out.extend_from_slice(&kb.to_le_bytes());
     out.push(kw);
     out.extend_from_slice(&vb.to_le_bytes());
     out.push(vw);
     out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
-    for n in &counts { out.extend_from_slice(&n.to_le_bytes()); }
+    out.push(count_width);
+    out.extend_from_slice(&count_bits);
     out.extend_from_slice(&kbits);
     out.extend_from_slice(&vbits);
     Some((TAG_MAP_LIST_NUM, out))
@@ -503,13 +593,23 @@ fn encode_map_list(t: &TblType, values: &[String], sep: &SeparatorsSection) -> O
 
 fn pack_flat_leaves(leaves: &[i64], counts: &[u32]) -> Vec<u8> {
     let (base, width, bits) = pack_stream(leaves);
+    let (count_width, count_bits) = pack_counts(counts);
     let mut out = Vec::new();
     out.extend_from_slice(&base.to_le_bytes());
     out.push(width);
     out.extend_from_slice(&(leaves.len() as u32).to_le_bytes());
-    for n in counts { out.extend_from_slice(&n.to_le_bytes()); }
+    out.push(count_width);
+    out.extend_from_slice(&count_bits);
     out.extend_from_slice(&bits);
     out
+}
+
+/// 计数数组：按最大值选 bit 宽；宽度写在块头。
+fn pack_counts(counts: &[u32]) -> (u8, Vec<u8>) {
+    let max = counts.iter().copied().max().unwrap_or(0);
+    let width = bits_needed(max as i128);
+    let values: Vec<u64> = counts.iter().map(|&n| n as u64).collect();
+    (width, pack_bits(&values, width))
 }
 
 fn pack_stream(values: &[i64]) -> (i64, u8, Vec<u8>) {
@@ -518,6 +618,18 @@ fn pack_stream(values: &[i64]) -> (i64, u8, Vec<u8>) {
     let width = bits_needed((max as i128) - (min as i128));
     let deltas: Vec<u64> = values.iter().map(|v| (v - min) as u64).collect();
     (min, width, pack_bits(&deltas, width))
+}
+
+/// 3D 编码选择：普通形状+叶子 vs shape 字典+按位置分流，取更小者。
+fn encode_int3_best(t: &TblType, values: &[String], sep: &SeparatorsSection) -> Option<(u8, Vec<u8>)> {
+    let plain = encode_int3(t, values, sep);
+    let shaped = encode_int3_shape_pos(t, values, sep);
+    match (plain, shaped) {
+        (Some(a), Some(b)) => Some(if b.1.len() < a.1.len() { b } else { a }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
 }
 
 /// 三层整数数组：`List<List<List<int|long|date|@Ref>>>`。
@@ -558,38 +670,182 @@ fn encode_int3(t: &TblType, values: &[String], sep: &SeparatorsSection) -> Optio
     let min = leaves.iter().copied().min().unwrap_or(0);
     let max = leaves.iter().copied().max().unwrap_or(0);
     let width = bits_needed((max as i128) - (min as i128));
+    let (count_width, count_bits) = pack_counts(&shape);
     let mut out = Vec::new();
     out.extend_from_slice(&min.to_le_bytes());
     out.push(width);
     out.extend_from_slice(&(leaves.len() as u32).to_le_bytes());
-    for n in shape { out.extend_from_slice(&n.to_le_bytes()); }
+    out.push(count_width);
+    out.extend_from_slice(&count_bits);
     let deltas: Vec<u64> = leaves.iter().map(|v| (v - min) as u64).collect();
     out.extend_from_slice(&pack_bits(&deltas, width));
     Some((leaf_tag, out))
 }
 
+/// 3D 数值数组的强编码：shape 字典 + 叶子按最内层位置分流 + 位置内 raw/字典取小。
+///
+/// block = value_count u32 | shape_count u32 | shapes(varint len+counts) |
+///         shape_index_width u8 | shape_index_bits |
+///         position_count u8 | positions...
+/// position = mode u8（0 raw / 1 dict）; raw: base i64|width u8|bits;
+///            dict: dict_count u32|base i64|width u8|bits|index_width u8|index_bits。
+fn encode_int3_shape_pos(t: &TblType, values: &[String], sep: &SeparatorsSection) -> Option<(u8, Vec<u8>)> {
+    let leaf_tag = match t.params.first()? {
+        TypeParam::Base(BaseType::Int | BaseType::Bool) => TAG_INT3_SHAPE_POS_I32,
+        TypeParam::Base(BaseType::Long | BaseType::Date) => TAG_INT3_SHAPE_POS_I64,
+        TypeParam::Ref(_) => TAG_INT3_SHAPE_POS_I32,
+        _ => return None,
+    };
+    let mut shapes: Vec<Vec<u32>> = Vec::new();
+    let mut shape_ids: Vec<u64> = Vec::with_capacity(values.len());
+    let mut shape_map: std::collections::HashMap<Vec<u32>, u32> = std::collections::HashMap::new();
+    let mut positions: Vec<Vec<i64>> = Vec::new();
+    for raw in values {
+        let raw = raw.trim();
+        let mut counts = Vec::new();
+        if raw.is_empty() {
+            counts.push(0);
+        } else {
+            let blocks: Vec<&str> = raw.split(&sep.list_list_list.list).collect();
+            counts.push(blocks.len() as u32);
+            for block in blocks {
+                let block = block.trim();
+                let rows: Vec<&str> = if block.is_empty() { Vec::new() } else { block.split(&sep.list_list_list.middle).collect() };
+                counts.push(rows.len() as u32);
+                for row in rows {
+                    let row = row.trim();
+                    let items: Vec<&str> = if row.is_empty() { Vec::new() } else { row.split(&sep.list_list_list.item).collect() };
+                    counts.push(items.len() as u32);
+                    for (k, item) in items.iter().enumerate() {
+                        if positions.len() <= k {
+                            positions.resize_with(k + 1, Vec::new);
+                        }
+                        positions[k].push(parse_num_leaf(item));
+                    }
+                }
+            }
+        }
+        let id = match shape_map.get(&counts) {
+            Some(&id) => id,
+            None => {
+                let id = shapes.len() as u32;
+                shape_map.insert(counts.clone(), id);
+                shapes.push(counts);
+                id
+            }
+        };
+        shape_ids.push(id as u64);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(shapes.len() as u32).to_le_bytes());
+    for s in &shapes {
+        push_varint(&mut out, s.len() as u64);
+        for &n in s {
+            push_varint(&mut out, n as u64);
+        }
+    }
+    let shape_width = bits_needed(shapes.len().saturating_sub(1) as i128);
+    out.push(shape_width);
+    out.extend_from_slice(&pack_bits(&shape_ids, shape_width));
+    out.push(positions.len() as u8);
+    for vals in &positions {
+        let (raw_base, raw_width, raw_bits) = pack_stream(vals);
+        let raw_len = 1 + 8 + 1 + raw_bits.len();
+        let mut uniq: Vec<i64> = Vec::new();
+        let mut seen = std::collections::HashMap::<i64, u64>::new();
+        let mut idx: Vec<u64> = Vec::with_capacity(vals.len());
+        for &v in vals {
+            let id = *seen.entry(v).or_insert_with(|| {
+                let n = uniq.len() as u64;
+                uniq.push(v);
+                n
+            });
+            idx.push(id);
+        }
+        let (dict_base, dict_width, dict_bits) = pack_stream(&uniq);
+        let idx_width = bits_needed(uniq.len().saturating_sub(1) as i128);
+        let dict_len = 1 + 4 + 8 + 1 + dict_bits.len() + 1 + pack_bits_len(idx.len(), idx_width);
+        if dict_len < raw_len {
+            out.push(1);
+            out.extend_from_slice(&(uniq.len() as u32).to_le_bytes());
+            out.extend_from_slice(&dict_base.to_le_bytes());
+            out.push(dict_width);
+            out.extend_from_slice(&dict_bits);
+            out.push(idx_width);
+            out.extend_from_slice(&pack_bits(&idx, idx_width));
+        } else {
+            out.push(0);
+            out.extend_from_slice(&raw_base.to_le_bytes());
+            out.push(raw_width);
+            out.extend_from_slice(&raw_bits);
+        }
+    }
+    Some((leaf_tag, out))
+}
+
+fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn pack_bits_len(count: usize, width: u8) -> usize {
+    (count * width as usize + 7) / 8
+}
+
 /// 尝试 bitpack；只有实际更省字节时采用。格式：base i64 + bit_width u8 + packed。
 fn encode_column(tag: u8, values: &[String]) -> (u8, Vec<u8>) {
     match tag {
-        TAG_I32 => {
-            if let Some(block) = pack_int(values, 32, 4) {
-                return (TAG_I32_PACKED, block);
-            }
-        }
-        TAG_I64 => {
-            if let Some(block) = pack_int(values, 64, 8) {
-                return (TAG_I64_PACKED, block);
-            }
-        }
+        TAG_I32 => return encode_int_column(values, TAG_I32, TAG_I32_PACKED, TAG_I32_DELTA, TAG_I32_RLE),
+        TAG_I64 => return encode_int_column(values, TAG_I64, TAG_I64_PACKED, TAG_I64_DELTA, TAG_I64_RLE),
         TAG_BOOL => {
             let packed = pack_bool(values);
             if packed.len() < values.len() {
                 return (TAG_BOOL_PACKED, packed);
             }
         }
+        TAG_STR | TAG_RAW => {
+            let raw = raw_block(tag, values);
+            let packed = pack_string_table(values);
+            return if packed.len() < raw.len() { (TAG_STR_PACKED, packed) } else { (tag, raw) };
+        }
         _ => {}
     }
     (tag, raw_block(tag, values))
+}
+
+/// 整数标量：raw / bitpack / delta 三选一。
+fn encode_int_column(values: &[String], raw_tag: u8, packed_tag: u8, delta_tag: u8, rle_tag: u8) -> (u8, Vec<u8>) {
+    let raw = raw_block(raw_tag, values);
+    let mut best = (raw_tag, raw);
+    if let Some(block) = pack_int(values, 32, 4) {
+        if block.len() < best.1.len() {
+            best = (packed_tag, block);
+        }
+    }
+    if let Some(block) = pack_int(values, 64, 8) {
+        if block.len() < best.1.len() {
+            best = (packed_tag, block);
+        }
+    }
+    if let Some(block) = pack_int_delta(values) {
+        if block.len() < best.1.len() {
+            best = (delta_tag, block);
+        }
+    }
+    if let Some(block) = pack_int_rle(values) {
+        if block.len() < best.1.len() {
+            best = (rle_tag, block);
+        }
+    }
+    best
 }
 
 fn raw_block(tag: u8, values: &[String]) -> Vec<u8> {
@@ -630,6 +886,82 @@ fn pack_int(values: &[String], native_bits: u8, native_bytes: usize) -> Option<V
     out.extend_from_slice(&min.to_le_bytes());
     out.push(width as u8);
     out.extend_from_slice(&pack_bits(&nums.iter().map(|n| (n - min) as u64).collect::<Vec<_>>(), width));
+    Some(out)
+}
+
+/// 字符串表：count u32 | len_width u8 | packed lengths | UTF-8 blob。
+fn pack_string_table(values: &[String]) -> Vec<u8> {
+    let max_len = values.iter().map(|v| v.len()).max().unwrap_or(0);
+    let width = bits_needed(max_len as i128);
+    let lens: Vec<u64> = values.iter().map(|v| v.len() as u64).collect();
+    let mut out = Vec::with_capacity(5 + pack_bits_len(values.len(), width) + values.iter().map(|v| v.len()).sum::<usize>());
+    out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    out.push(width);
+    out.extend_from_slice(&pack_bits(&lens, width));
+    for v in values {
+        out.extend_from_slice(v.as_bytes());
+    }
+    out
+}
+
+/// 整数 RLE：run_count u32 | value_base i64 | value_width u8 | value_bits | len_base u32 | len_width u8 | len_bits。
+fn pack_int_rle(values: &[String]) -> Option<Vec<u8>> {
+    if values.is_empty() {
+        return None;
+    }
+    let nums: Vec<i64> = values.iter().map(|v| parse_i64(v)).collect();
+    pack_rle_values(&nums)
+}
+
+fn pack_rle_values(nums: &[i64]) -> Option<Vec<u8>> {
+    if nums.is_empty() {
+        return None;
+    }
+    let mut runs: Vec<i64> = Vec::new();
+    let mut lens: Vec<i64> = Vec::new();
+    let mut cur = nums[0];
+    let mut n: i64 = 1;
+    for &v in &nums[1..] {
+        if v == cur {
+            n += 1;
+        } else {
+            runs.push(cur);
+            lens.push(n);
+            cur = v;
+            n = 1;
+        }
+    }
+    runs.push(cur);
+    lens.push(n);
+    let (vb, vw, vbits) = pack_stream(&runs);
+    let (lb, lw, lbits) = pack_stream(&lens);
+    let mut out = Vec::with_capacity(18 + vbits.len() + lbits.len());
+    out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+    out.extend_from_slice(&vb.to_le_bytes());
+    out.push(vw);
+    out.extend_from_slice(&vbits);
+    out.extend_from_slice(&(lb as u32).to_le_bytes());
+    out.push(lw);
+    out.extend_from_slice(&lbits);
+    Some(out)
+}
+
+/// 整数 delta：first i64 | delta_base i64 | bit_width u8 | packed deltas。
+fn pack_int_delta(values: &[String]) -> Option<Vec<u8>> {
+    if values.len() < 2 {
+        return None;
+    }
+    let nums: Vec<i64> = values.iter().map(|v| parse_i64(v)).collect();
+    let deltas: Vec<i64> = nums.windows(2).map(|w| w[1] - w[0]).collect();
+    let min = deltas.iter().copied().min()?;
+    let max = deltas.iter().copied().max()?;
+    let width = bits_needed((max as i128) - (min as i128));
+    let mut out = Vec::with_capacity(17 + pack_bits_len(deltas.len(), width));
+    out.extend_from_slice(&nums[0].to_le_bytes());
+    out.extend_from_slice(&min.to_le_bytes());
+    out.push(width);
+    let packed: Vec<u64> = deltas.iter().map(|d| (d - min) as u64).collect();
+    out.extend_from_slice(&pack_bits(&packed, width));
     Some(out)
 }
 
@@ -856,7 +1188,7 @@ fn encode_constant_side(constant: &Constant, sep: &SeparatorsSection, side: BinS
 }
 
 /// 编码整个项目的 bundle（节点名排序，保证字节稳定）。
-pub fn encode_bundle(mut entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+pub fn encode_bundle(mut entries: Vec<(String, u16, Vec<u8>)>) -> Vec<u8> {
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let header = |offsets: &[(u64, u64)]| -> Vec<u8> {
         let mut h = Vec::new();
@@ -864,8 +1196,9 @@ pub fn encode_bundle(mut entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
         push_u16(&mut h, VERSION);
         push_u16(&mut h, KIND_BUNDLE);
         push_u16(&mut h, entries.len() as u16);
-        for (i, (name, _)) in entries.iter().enumerate() {
+        for (i, (name, index, _)) in entries.iter().enumerate() {
             push_str(&mut h, name);
+            push_u16(&mut h, *index);
             push_u64(&mut h, offsets[i].0);
             push_u64(&mut h, offsets[i].1);
         }
@@ -874,21 +1207,44 @@ pub fn encode_bundle(mut entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
     let zeros: Vec<(u64, u64)> = vec![(0, 0); entries.len()];
     let mut cur = header(&zeros).len() as u64;
     let mut offsets = Vec::with_capacity(entries.len());
-    for (_, payload) in &entries {
+    for (_, _, payload) in &entries {
         offsets.push((cur, payload.len() as u64));
         cur += payload.len() as u64;
     }
     let mut out = header(&offsets);
-    for (_, payload) in entries {
+    for (_, _, payload) in entries {
         out.extend_from_slice(&payload);
     }
     out
 }
 
+/// 全项目节点序号：按名称排序后固定，数据与生成代码共用。
+pub(crate) fn bin_index_map(project: &Project) -> std::collections::HashMap<String, u16> {
+    let mut names = Vec::new();
+    for group in &project.groups {
+        for table in &group.tables {
+            if !table.deleted {
+                names.push(table.name.clone());
+            }
+        }
+        for constant in &group.constants {
+            if !constant.deleted {
+                names.push(constant.name.clone());
+            }
+        }
+    }
+    names.sort();
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| (name, i as u16))
+        .collect()
+}
+
 fn collect_table_payloads(
     project: &Project,
     filter: &DataFilter,
-) -> Vec<(String, Vec<u8>)> {
+) -> Vec<(String, u16, Vec<u8>)> {
     let sep = &project.schema.separators;
     let structs: std::collections::HashSet<String> = project
         .groups
@@ -897,6 +1253,7 @@ fn collect_table_payloads(
         .filter(|s| !s.deleted)
         .map(|s| s.name.clone())
         .collect();
+    let index = bin_index_map(project);
     let mut entries = Vec::new();
     for group in &project.groups {
         if !filter.matches_group(&group.name) {
@@ -906,13 +1263,15 @@ fn collect_table_payloads(
             if table.deleted || !filter.matches_node(&table.name) {
                 continue;
             }
-            entries.push((table.name.clone(), encode_table_with_structs(table, sep, Some(&structs), filter.bin_side)));
+            let idx = *index.get(&table.name).unwrap_or(&0);
+            entries.push((table.name.clone(), idx, encode_table_with_structs(table, sep, Some(&structs), filter.bin_side)));
         }
         for constant in &group.constants {
             if constant.deleted || !filter.matches_node(&constant.name) {
                 continue;
             }
-            entries.push((constant.name.clone(), encode_constant_side(constant, sep, filter.bin_side)));
+            let idx = *index.get(&constant.name).unwrap_or(&0);
+            entries.push((constant.name.clone(), idx, encode_constant_side(constant, sep, filter.bin_side)));
         }
     }
     entries
@@ -945,7 +1304,7 @@ pub fn export_all_bin_parts(project: &Project, filter: &DataFilter) -> Result<Ex
     let output_dir = bin_parts_dir(project);
     let files = collect_table_payloads(project, filter)
         .into_iter()
-        .map(|(name, payload)| (output_dir.join(format!("{}.bytes", name)), payload))
+        .map(|(name, _index, payload)| (output_dir.join(format!("{}.bytes", name)), payload))
         .collect();
     write_bin_dir(&output_dir, files)
 }
@@ -1060,31 +1419,36 @@ mod tests {
 
     fn decode_num1(b: &[u8], off: usize, width: usize, rows: usize, row: usize) -> String {
         let base = i64::from_le_bytes(b[off..off + 8].try_into().unwrap());
-        let mut p = off + 13;
+        let cw = b[off + 13] as usize;
+        let counts_start = off + 14;
         let mut counts = Vec::with_capacity(rows);
-        for _ in 0..rows { counts.push(u32::from_le_bytes(b[p..p + 4].try_into().unwrap()) as usize); p += 4; }
+        for i in 0..rows { counts.push(packed_at(b, counts_start, cw, i) as usize); }
+        let packed_start = counts_start + (rows * cw + 7) / 8;
         let leaf: usize = counts[..row].iter().sum();
-        (0..counts[row]).map(|i| (base + packed_at(b, p, width, leaf + i)).to_string()).collect::<Vec<_>>().join(";")
+        (0..counts[row]).map(|i| (base + packed_at(b, packed_start, width, leaf + i)).to_string()).collect::<Vec<_>>().join(";")
     }
 
     fn decode_num2(b: &[u8], off: usize, width: usize, rows: usize, row: usize) -> String {
         let base = i64::from_le_bytes(b[off..off + 8].try_into().unwrap());
-        let mut p = off + 13;
+        let cw = b[off + 13] as usize;
+        let counts_start = off + 14;
+        let mut ci = 0usize;
         let mut shapes = Vec::with_capacity(rows);
         let mut leaf = 0usize;
         for r in 0..rows {
-            let oc = u32::from_le_bytes(b[p..p + 4].try_into().unwrap()) as usize; p += 4;
+            let oc = packed_at(b, counts_start, cw, ci) as usize; ci += 1;
             let mut inner = Vec::with_capacity(oc);
             for _ in 0..oc {
-                let ic = u32::from_le_bytes(b[p..p + 4].try_into().unwrap()) as usize; p += 4;
+                let ic = packed_at(b, counts_start, cw, ci) as usize; ci += 1;
                 inner.push(ic);
             }
             if r < row { leaf += inner.iter().sum::<usize>(); }
             shapes.push(inner);
         }
+        let packed_start = counts_start + (ci * cw + 7) / 8;
         let mut idx = leaf;
         shapes[row].iter().map(|n| {
-            let s = (0..*n).map(|_| { let v = base + packed_at(b, p, width, idx); idx += 1; v.to_string() }).collect::<Vec<_>>().join(",");
+            let s = (0..*n).map(|_| { let v = base + packed_at(b, packed_start, width, idx); idx += 1; v.to_string() }).collect::<Vec<_>>().join(",");
             s
         }).collect::<Vec<_>>().join(";")
     }
@@ -1155,6 +1519,18 @@ mod tests {
                         }
                         out.join(";")
                     }
+                    &TAG_STR_PACKED => {
+                        let n = u32::from_le_bytes(payload[off..off + 4].try_into().unwrap()) as usize;
+                        let width = payload[off + 4] as usize;
+                        let bits_start = off + 5;
+                        let blob = bits_start + (n * width + 7) / 8;
+                        let mut start = 0usize;
+                        for i in 0..r {
+                            start += packed_at(payload, bits_start, width, i) as usize;
+                        }
+                        let len = packed_at(payload, bits_start, width, r) as usize;
+                        String::from_utf8(payload[blob + start..blob + start + len].to_vec()).unwrap()
+                    }
                     &TAG_I32_PACKED | &TAG_I64_PACKED | &TAG_BOOL_PACKED => {
                         let base = i64::from_le_bytes(payload[off..off + 8].try_into().unwrap());
                         let width = payload[off + 8] as usize;
@@ -1209,18 +1585,19 @@ mod tests {
     fn bitpacks_small_numeric_columns() {
         let mut t = table();
         t.records = (0..200)
-            .map(|i| vec![format!("{}", i + 1), "x".into(), format!("{}", i % 3), "true".into(), "".into()])
+            .map(|i| vec![format!("{}", (i * 7) % 200 + 1), format!("x{}", i), format!("{}", i % 3), (if i % 2 == 0 { "true" } else { "false" }).into(), format!("{}", i + 1)])
             .collect();
         let sep = SeparatorsSection::default();
         let bytes = encode_table(&t, &sep);
         let tags = tags(&bytes);
-        assert_eq!(tags[0], TAG_I32_PACKED, "id 应按位宽打包");
+        assert_eq!(tags[0], TAG_I32_PACKED, "非单调 id 应按位宽打包");
         assert_eq!(tags[2], TAG_I64_PACKED, "hp 应按位宽打包");
         assert_eq!(tags[3], TAG_BOOL_PACKED, "bool 应按位打包");
+        assert_eq!(tags[4], TAG_NUM1_I32, "唯一 tags 走普通一维编码");
         let (_, _, names, rows) = decode(&bytes);
         assert_eq!(names, vec!["id", "name", "hp", "ok", "tags"]);
-        assert_eq!(rows[0], vec!["1", "x", "0", "true", ""]);
-        assert_eq!(rows[199], vec!["200", "x", "1", "true", ""]);
+        assert_eq!(rows[0], vec!["1", "x0", "0", "true", "1"]);
+        assert_eq!(rows[199], vec!["194", "x199", "1", "false", "200"]);
     }
 
     #[test]
@@ -1301,7 +1678,7 @@ mod tests {
         let mut t2 = t.clone();
         t2.name = "Other".into();
         let b = encode_table(&t2, &sep);
-        let bundle = encode_bundle(vec![("Hero".into(), a.clone()), ("Other".into(), b.clone())]);
+        let bundle = encode_bundle(vec![("Hero".into(), 0, a.clone()), ("Other".into(), 1, b.clone())]);
         assert_eq!(&bundle[0..4], MAGIC);
         let mut p = 4;
         assert_eq!(u16_at(&bundle, &mut p), VERSION);
@@ -1310,6 +1687,7 @@ mod tests {
         let mut entries = Vec::new();
         for _ in 0..2 {
             let name = str_at(&bundle, &mut p);
+            let _index = u16_at(&bundle, &mut p);
             let off = u64_at(&bundle, &mut p) as usize;
             let len = u64_at(&bundle, &mut p) as usize;
             entries.push((name, off, len));
@@ -1372,5 +1750,24 @@ mod tests {
         assert_eq!(encode_list_map(&lm, &["1:2".into()], &sep.list_map).unwrap().0, TAG_LIST_MAP_NUM);
         let mm = TblType::parse("Map<int,Map<int,int>>").unwrap();
         assert_eq!(encode_map_map(&mm, &["1:2=3".into()], &sep.map_map).unwrap().0, TAG_MAP_MAP_NUM);
+    }
+
+    #[test]
+    fn dedup_delta_and_rle_modes() {
+        let mut t = table();
+        t.records = (0..100)
+            .map(|i| {
+                let tier = if i < 50 { "1" } else { "2" };
+                vec![format!("{}", 1000 + i), tier.into(), "1".into(), "true".into(), "".into()]
+            })
+            .collect();
+        let sep = SeparatorsSection::default();
+        let bytes = encode_table(&t, &sep);
+        let tags = tags(&bytes);
+        assert_eq!(tags[0], TAG_I32_DELTA, "连续 id 应走 delta");
+        assert_eq!(tags[1], TAG_DEDUP, "重复 name 应走去重");
+        assert_eq!(tags[3], TAG_DEDUP, "重复 bool 应走去重");
+        assert_eq!(tags[4], TAG_NUM1_I32, "全空列表计数宽度 0 已足够小");
+        assert!(tags[2] == TAG_I64_RLE || tags[2] == TAG_I64_PACKED, "重复 hp 应走 RLE 或 bitpack");
     }
 }

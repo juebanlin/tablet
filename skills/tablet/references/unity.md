@@ -111,7 +111,9 @@ tablet-cli -w <config> --project game export data --bin-split --bin-side client
 ```
 
 - 二进制与 JSON 可同时导出（`export data --json --bin`），产物目录互不覆盖；
+- BIN v3：所有列先做值去重，唯一值再按类型走 bitpack / shape 字典 / 位置流 / delta / RLE；字符串长度和 List/Map 计数按最大值选 bit 宽；字符串/浮点/Struct 的唯一值仍走原文本；
 - `.bytes` 放进 `Assets/Resources/...` 会被 Unity 导入为 `TextAsset`；
+- 每张表也可直接 `EquipConfigTpl.LoadAll(allBytes)` 或 `LoadAll("EquipConfig", allBytes)`，从全量聚合包按 key 加载；
 - 生成代码里的入口是 `Loader.LoadAllBin(...)`（`LoadBin` 为别名）：
   整包 / 单文件 / 目录 / 多个来源都可以，多个来源按顺序聚合（同表同 id 后者覆盖，常量后者覆盖）；
 - `TblBin.cs` / `BinExample.cs` 由导出器按 C# runtime 选择读取实现：Unity 默认自动

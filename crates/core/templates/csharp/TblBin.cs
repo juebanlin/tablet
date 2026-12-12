@@ -28,6 +28,16 @@ namespace {{NAMESPACE}}
         public int Offset;
         public int Length;
         public int Count;
+        // 去重列：inner 唯一值块
+        public int InnerCount;
+        public int InnerLength;
+        public TblBinColumn DedupInner;
+        // delta / RLE 列的展开缓存
+        public long[] DeltaVals;
+        public long[] RleVals;
+        public int[] DedupIndexes;
+        public int[] StrOffsets;
+        public int StrBlob;
         public bool Packed;
         public byte BitWidth;
         public long PackedBase;
@@ -57,6 +67,14 @@ namespace {{NAMESPACE}}
         public const byte TagMapNum = 19;
         public const byte TagListMapNum = 20;
         public const byte TagMapMapNum = 21;
+        public const byte TagDedup = 22;
+        public const byte TagInt3ShapePosI32 = 23;
+        public const byte TagInt3ShapePosI64 = 24;
+        public const byte TagI32Delta = 25;
+        public const byte TagI64Delta = 26;
+        public const byte TagI32Rle = 27;
+        public const byte TagI64Rle = 28;
+        public const byte TagStrPacked = 29;
 
         /// <summary>bundle 的 kind；单节点 payload 是 KIND_TABLE=0。</summary>
         public const int KindBundle = 2;
@@ -93,36 +111,159 @@ namespace {{NAMESPACE}}
 
         public int ColumnIndex(string name) => _index[name];
 
+        /// <summary>去重列：把 (列,行) 解析成 (inner 列, 唯一值下标)。</summary>
+        void Resolve(int col, int row, out TblBinColumn c, out int r)
+        {
+            c = Columns[col];
+            r = row;
+            if (c.Tag != TagDedup) return;
+            if (c.DedupInner == null)
+            {
+                var inner = new TblBinColumn
+                {
+                    Name = c.Name,
+                    Type = c.Type,
+                    Tag = Data[c.Offset],
+                    Offset = c.Offset + 9,
+                    Length = c.InnerLength,
+                    Count = c.InnerCount,
+                };
+                if (IsPackedTag(inner.Tag))
+                {
+                    inner.Packed = true;
+                    inner.PackedBase = ReadI64(Data, inner.Offset);
+                    inner.BitWidth = Data[inner.Offset + 8];
+                }
+                c.DedupInner = inner;
+            }
+            int indexStart = c.Offset + 9 + c.InnerLength;
+            byte indexMode = Data[indexStart];
+            if (indexMode == 0)
+            {
+                byte width = Data[indexStart + 1];
+                r = (int)ReadPackedBits(Data, indexStart + 2, row, width);
+            }
+            else
+            {
+                if (c.DedupIndexes == null)
+                {
+                    var expanded = ExpandRle(indexStart + 1, RowCount);
+                    var ids = new int[expanded.Length];
+                    for (int i = 0; i < ids.Length; i++) ids[i] = (int)expanded[i];
+                    c.DedupIndexes = ids;
+                }
+                r = c.DedupIndexes[row];
+            }
+            c = c.DedupInner;
+        }
+
+        static bool IsPackedTag(byte tag) =>
+            tag == TagI32Packed || tag == TagI64Packed || tag == TagBoolPacked
+            || tag == TagInt3I32 || tag == TagInt3I64
+            || tag == TagNum1I32 || tag == TagNum1I64
+            || tag == TagNum2I32 || tag == TagNum2I64
+            || tag == TagMapListNum
+            || tag == TagTupleNumI32 || tag == TagTupleNumI64
+            || tag == TagMapNum || tag == TagListMapNum || tag == TagMapMapNum
+            || tag == TagInt3ShapePosI32 || tag == TagInt3ShapePosI64
+            || tag == TagI32Delta || tag == TagI64Delta
+            || tag == TagI32Rle || tag == TagI64Rle;
+
+        long DeltaAt(TblBinColumn c, int row)
+        {
+            if (c.DeltaVals == null)
+            {
+                var vals = new long[c.Count];
+                if (c.Count > 0)
+                {
+                    long v = ReadI64(Data, c.Offset);
+                    long deltaBase = ReadI64(Data, c.Offset + 8);
+                    byte width = Data[c.Offset + 16];
+                    int start = c.Offset + 17;
+                    vals[0] = v;
+                    for (int i = 1; i < c.Count; i++)
+                    {
+                        v += deltaBase + (long)ReadPackedBits(Data, start, i - 1, width);
+                        vals[i] = v;
+                    }
+                }
+                c.DeltaVals = vals;
+            }
+            return c.DeltaVals[row];
+        }
+
+        long RleAt(TblBinColumn c, int row)
+        {
+            if (c.RleVals == null) c.RleVals = ExpandRle(c.Offset, c.Count);
+            return c.RleVals[row];
+        }
+
+        long[] ExpandRle(int offset, int count)
+        {
+            var vals = new long[count];
+            int runCount = (int)ReadU32(Data, offset);
+            long valueBase = ReadI64(Data, offset + 4);
+            byte valueWidth = Data[offset + 12];
+            int valueStart = offset + 13;
+            int valueBytes = (runCount * valueWidth + 7) / 8;
+            int lenBaseOff = valueStart + valueBytes;
+            long lenBase = ReadU32(Data, lenBaseOff);
+            byte lenWidth = Data[lenBaseOff + 4];
+            int lenStart = lenBaseOff + 5;
+            int at = 0;
+            for (int k = 0; k < runCount && at < count; k++)
+            {
+                long v = valueBase + (long)ReadPackedBits(Data, valueStart, k, valueWidth);
+                int len = (int)(lenBase + (long)ReadPackedBits(Data, lenStart, k, lenWidth));
+                for (int i = 0; i < len && at < count; i++) vals[at++] = v;
+            }
+            return vals;
+        }
+
         public int GetInt32(int col, int row)
         {
-            var c = Columns[col];
-            if (c.Tag == TagI32Packed) return (int)(c.PackedBase + (long)ReadPacked(c, row));
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag == TagI32Packed || c.Tag == TagI64Packed) return (int)(c.PackedBase + (long)ReadPacked(c, row));
+            if (c.Tag == TagI32Delta || c.Tag == TagI64Delta) return (int)DeltaAt(c, row);
+            if (c.Tag == TagI32Rle || c.Tag == TagI64Rle) return (int)RleAt(c, row);
             return ReadI32(Data, c.Offset + row * 4);
         }
 
         public long GetInt64(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag == TagI64Packed || c.Tag == TagI32Packed)
                 return c.PackedBase + (long)ReadPacked(c, row);
+            if (c.Tag == TagI64Delta || c.Tag == TagI32Delta) return DeltaAt(c, row);
+            if (c.Tag == TagI64Rle || c.Tag == TagI32Rle) return RleAt(c, row);
             return ReadI64(Data, c.Offset + row * 8);
         }
 
         public float GetFloat32(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             return ReadF32(Data, c.Offset + row * 4);
         }
 
         public double GetFloat64(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             return ReadF64(Data, c.Offset + row * 8);
         }
 
         public bool GetBool(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             return c.Tag == TagBoolPacked ? ReadPacked(c, row) != 0 : Data[c.Offset + row] != 0;
         }
 
@@ -143,41 +284,51 @@ namespace {{NAMESPACE}}
 
         public List<List<List<int>>> GetInt32Nested3(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             return ReadNested3<int>(c, row, v => (int)v);
         }
 
         public List<List<List<long>>> GetInt64Nested3(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             return ReadNested3<long>(c, row, v => v);
         }
 
         public List<List<List<bool>>> GetBoolNested3(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             return ReadNested3<bool>(c, row, v => v != 0);
         }
 
         List<List<List<T>>> ReadNested3<T>(TblBinColumn c, int row, Func<long, T> conv)
         {
+            if (c.Tag == TagInt3ShapePosI32 || c.Tag == TagInt3ShapePosI64)
+                return ReadNested3ShapePos<T>(c, row, conv);
             if (c.Tag != TagInt3I32 && c.Tag != TagInt3I64)
                 throw new InvalidOperationException("该列不是三层整数数组");
-            int pos = c.Offset + 13;
+            int countsStart = c.Offset + 14;
+            byte countWidth = Data[c.Offset + 13];
+            int countIndex = 0;
             int leaf = 0;
             List<int[]> targetMid = null;
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int outN = (int)ReadU32(Data, pos); pos += 4;
+                int outN = ReadCountAt(countsStart, ref countIndex, countWidth);
                 var midCounts = new List<int[]>(outN);
                 int rowLeaves = 0;
                 for (int o = 0; o < outN; o++)
                 {
-                    int midN = (int)ReadU32(Data, pos); pos += 4;
+                    int midN = ReadCountAt(countsStart, ref countIndex, countWidth);
                     var innerCounts = new int[midN];
                     for (int m = 0; m < midN; m++)
                     {
-                        innerCounts[m] = (int)ReadU32(Data, pos); pos += 4;
+                        innerCounts[m] = ReadCountAt(countsStart, ref countIndex, countWidth);
                         rowLeaves += innerCounts[m];
                     }
                     midCounts.Add(innerCounts);
@@ -185,7 +336,7 @@ namespace {{NAMESPACE}}
                 if (r < row) leaf += rowLeaves;
                 else if (r == row) targetMid = midCounts;
             }
-            int packedStart = pos;
+            int packedStart = countsStart + (countIndex * countWidth + 7) / 8;
             if (targetMid == null) return new List<List<List<T>>>();
             var outer = new List<List<List<T>>>();
             foreach (var innerCounts in targetMid)
@@ -207,9 +358,178 @@ namespace {{NAMESPACE}}
             return outer;
         }
 
+        List<List<List<T>>> ReadNested3ShapePos<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            int p = c.Offset;
+            int valueCount = (int)ReadU32(Data, p); p += 4;
+            int shapeCount = (int)ReadU32(Data, p); p += 4;
+            var shapes = new int[shapeCount][];
+            for (int si = 0; si < shapeCount; si++)
+            {
+                int len = (int)ReadVarint(Data, ref p);
+                var sc = new int[len];
+                for (int i = 0; i < len; i++) sc[i] = (int)ReadVarint(Data, ref p);
+                shapes[si] = sc;
+            }
+            byte shapeWidth = Data[p++];
+            int shapeStart = p;
+            p += (valueCount * shapeWidth + 7) / 8;
+            int positionCount = Data[p++];
+            int[] totalLeaves = new int[positionCount];
+            int[] shapeIds = new int[valueCount];
+            for (int v = 0; v < valueCount; v++)
+            {
+                int sid = shapeWidth == 0 ? 0 : (int)ReadPackedBits(Data, shapeStart, v, shapeWidth);
+                shapeIds[v] = sid;
+                AddLeaves(shapes[sid], totalLeaves);
+            }
+            int[] modes = new int[positionCount];
+            long[] rawBase = new long[positionCount];
+            byte[] rawWidth = new byte[positionCount];
+            int[] rawStart = new int[positionCount];
+            int[] dictCount = new int[positionCount];
+            long[] dictBase = new long[positionCount];
+            byte[] dictWidth = new byte[positionCount];
+            int[] dictStart = new int[positionCount];
+            byte[] idxWidth = new byte[positionCount];
+            int[] idxStart = new int[positionCount];
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                modes[pi] = Data[p++];
+                if (modes[pi] == 0)
+                {
+                    rawBase[pi] = ReadI64(Data, p); p += 8;
+                    rawWidth[pi] = Data[p++];
+                    rawStart[pi] = p;
+                    p += (totalLeaves[pi] * rawWidth[pi] + 7) / 8;
+                }
+                else
+                {
+                    dictCount[pi] = (int)ReadU32(Data, p); p += 4;
+                    dictBase[pi] = ReadI64(Data, p); p += 8;
+                    dictWidth[pi] = Data[p++];
+                    dictStart[pi] = p;
+                    p += (dictCount[pi] * dictWidth[pi] + 7) / 8;
+                    idxWidth[pi] = Data[p++];
+                    idxStart[pi] = p;
+                    p += (totalLeaves[pi] * idxWidth[pi] + 7) / 8;
+                }
+            }
+            if (row < 0 || row >= valueCount) return new List<List<List<T>>>();
+            int shapeId = shapeIds[row];
+            var counts = shapes[shapeId];
+            var posVals = new List<long>[positionCount];
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                int start = 0;
+                for (int v = 0; v < row; v++) start += CountAt(shapes[shapeIds[v]], pi);
+                int count = CountAt(counts, pi);
+                var vals = new List<long>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    long v;
+                    if (modes[pi] == 0)
+                    {
+                        v = rawBase[pi] + (long)ReadPackedBits(Data, rawStart[pi], start + i, rawWidth[pi]);
+                    }
+                    else
+                    {
+                        int di = (int)ReadPackedBits(Data, idxStart[pi], start + i, idxWidth[pi]);
+                        v = dictBase[pi] + (long)ReadPackedBits(Data, dictStart[pi], di, dictWidth[pi]);
+                    }
+                    vals.Add(v);
+                }
+                posVals[pi] = vals;
+            }
+            int ci = 1;
+            var outer = new List<List<List<T>>>(counts[0]);
+            var cursor = new int[positionCount];
+            for (int o = 0; o < counts[0]; o++)
+            {
+                int mc = counts[ci++];
+                var mid = new List<List<T>>(mc);
+                for (int m = 0; m < mc; m++)
+                {
+                    int ic = counts[ci++];
+                    var inner = new List<T>(ic);
+                    for (int k = 0; k < ic; k++)
+                    {
+                        if (k >= positionCount) throw new InvalidDataException("3D 位置流不足");
+                        inner.Add(conv(posVals[k][cursor[k]++]));
+                    }
+                    mid.Add(inner);
+                }
+                outer.Add(mid);
+            }
+            return outer;
+        }
+
+        static void AddLeaves(int[] shape, int[] totalLeaves)
+        {
+            int ci = 1;
+            for (int o = 0; o < shape[0]; o++)
+            {
+                int mc = shape[ci++];
+                for (int m = 0; m < mc; m++)
+                {
+                    int ic = shape[ci++];
+                    for (int k = 0; k < ic && k < totalLeaves.Length; k++) totalLeaves[k]++;
+                }
+            }
+        }
+
+        static int CountAt(int[] shape, int position)
+        {
+            int ci = 1;
+            int count = 0;
+            for (int o = 0; o < shape[0]; o++)
+            {
+                int mc = shape[ci++];
+                for (int m = 0; m < mc; m++)
+                {
+                    int ic = shape[ci++];
+                    if (position < ic) count++;
+                }
+            }
+            return count;
+        }
+
+        static int ReadVarint(byte[] data, ref int p)
+        {
+            int shift = 0;
+            int v = 0;
+            while (true)
+            {
+                byte b = data[p++];
+                v |= (b & 0x7f) << shift;
+                if ((b & 0x80) == 0) return v;
+                shift += 7;
+            }
+        }
+
         public string GetString(int col, int row)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag == TagStrPacked)
+            {
+                if (c.StrOffsets == null)
+                {
+                    int n = (int)ReadU32(Data, c.Offset);
+                    byte width = Data[c.Offset + 4];
+                    int bitsStart = c.Offset + 5;
+                    int blobStart = bitsStart + (n * width + 7) / 8;
+                    var offs = new int[n + 1];
+                    for (int i = 0; i < n; i++)
+                        offs[i + 1] = offs[i] + (int)ReadPackedBits(Data, bitsStart, i, width);
+                    c.StrOffsets = offs;
+                    c.StrBlob = blobStart;
+                }
+                int startP = c.StrOffsets[row];
+                int endP = c.StrOffsets[row + 1];
+                return Encoding.UTF8.GetString(Data, c.StrBlob + startP, endP - startP);
+            }
             int offsets = c.Offset;
             int blob = c.Offset + (c.Count + 1) * 4;
             int start = ReadI32(Data, offsets + row * 4);
@@ -248,19 +568,23 @@ namespace {{NAMESPACE}}
 
         public List<T> GetList<T>(int col, int row, Func<long, T> conv)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagNum1I32 && c.Tag != TagNum1I64)
                 throw new InvalidOperationException("该列不是一维数值列表");
-            int pos = c.Offset + 13;
+            int countsStart = c.Offset + 14;
+            byte countWidth = Data[c.Offset + 13];
+            int countIndex = 0;
             int leaf = 0;
             int count = 0;
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int n = (int)ReadU32(Data, pos); pos += 4;
+                int n = ReadCountAt(countsStart, ref countIndex, countWidth);
                 if (r < row) leaf += n;
                 else if (r == row) count = n;
             }
-            int packedStart = pos;
+            int packedStart = countsStart + (countIndex * countWidth + 7) / 8;
             var outList = new List<T>(count);
             for (int i = 0; i < count; i++) outList.Add(conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart)));
             return outList;
@@ -268,27 +592,31 @@ namespace {{NAMESPACE}}
 
         public List<List<T>> GetListList<T>(int col, int row, Func<long, T> conv)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagNum2I32 && c.Tag != TagNum2I64)
                 throw new InvalidOperationException("该列不是二维数值列表");
-            int pos = c.Offset + 13;
+            int countsStart = c.Offset + 14;
+            byte countWidth = Data[c.Offset + 13];
+            int countIndex = 0;
             int leaf = 0;
             int[] targetShape = Array.Empty<int>();
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int outN = (int)ReadU32(Data, pos); pos += 4;
+                int outN = ReadCountAt(countsStart, ref countIndex, countWidth);
                 var rowShape = new int[outN];
                 int rowLeaves = 0;
                 for (int o = 0; o < outN; o++)
                 {
-                    int ic = (int)ReadU32(Data, pos); pos += 4;
+                    int ic = ReadCountAt(countsStart, ref countIndex, countWidth);
                     rowShape[o] = ic;
                     rowLeaves += ic;
                 }
                 if (r < row) leaf += rowLeaves;
                 else if (r == row) targetShape = rowShape;
             }
-            int packedStart = pos;
+            int packedStart = countsStart + (countIndex * countWidth + 7) / 8;
             var shape = targetShape;
             var outer = new List<List<T>>(shape.Length);
             for (int o = 0; o < shape.Length; o++)
@@ -304,34 +632,39 @@ namespace {{NAMESPACE}}
         public Dictionary<TK, List<TV>> GetMapList<TK, TV>(int col, int row,
             Func<long, TK> keyConv, Func<long, TV> valConv)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagMapListNum)
                 throw new InvalidOperationException("该列不是数值 Map<List>");
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
             long valBase = ReadI64(Data, c.Offset + 9);
             byte valWidth = Data[c.Offset + 17];
-            int pos = c.Offset + 22;
+            int totalKeys = (int)ReadU32(Data, c.Offset + 18);
+            int countsStart = c.Offset + 23;
+            byte countWidth = Data[c.Offset + 22];
+            int countIndex = 0;
             int keyLeaf = 0, valLeaf = 0;
             int entries = 0;
             int[] targetCounts = Array.Empty<int>();
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int ec = (int)ReadU32(Data, pos); pos += 4;
+                int ec = ReadCountAt(countsStart, ref countIndex, countWidth);
                 var countsRow = new int[ec];
                 int rowVals = 0;
                 for (int e = 0; e < ec; e++)
                 {
-                    int ic = (int)ReadU32(Data, pos); pos += 4;
+                    int ic = ReadCountAt(countsStart, ref countIndex, countWidth);
                     countsRow[e] = ic;
                     rowVals += ic;
                 }
                 if (r < row) { keyLeaf += ec; valLeaf += rowVals; }
                 else if (r == row) { entries = ec; targetCounts = countsRow; }
             }
-            int keyStart = pos;
+            int keyStart = countsStart + (countIndex * countWidth + 7) / 8;
             var counts = targetCounts;
-            int valStart = keyStart + (entries * keyWidth + 7) / 8;
+            int valStart = keyStart + (totalKeys * keyWidth + 7) / 8;
             var map = new Dictionary<TK, List<TV>>();
             for (int e = 0; e < entries; e++)
             {
@@ -365,22 +698,26 @@ namespace {{NAMESPACE}}
         void ReadCountedRow(TblBinColumn c, int row, int leavesPerItem,
             out int count, out int leaf, out int packedStart)
         {
-            int pos = c.Offset + 13;
+            int countsStart = c.Offset + 14;
+            byte countWidth = Data[c.Offset + 13];
+            int countIndex = 0;
             leaf = 0;
             count = 0;
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int n = (int)ReadU32(Data, pos); pos += 4;
+                int n = ReadCountAt(countsStart, ref countIndex, countWidth);
                 if (r < row) leaf += n * leavesPerItem;
                 else if (r == row) count = n;
             }
-            packedStart = pos;
+            packedStart = countsStart + (countIndex * countWidth + 7) / 8;
         }
 
         public Tuple2<T1, T2> GetTuple2<T1, T2>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagTupleNumI32 && c.Tag != TagTupleNumI64)
                 throw new InvalidOperationException("该列不是数值元组");
             int i = row * 2;
@@ -390,7 +727,9 @@ namespace {{NAMESPACE}}
         public Tuple3<T1, T2, T3> GetTuple3<T1, T2, T3>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagTupleNumI32 && c.Tag != TagTupleNumI64)
                 throw new InvalidOperationException("该列不是数值元组");
             int i = row * 3;
@@ -401,7 +740,9 @@ namespace {{NAMESPACE}}
         public Tuple4<T1, T2, T3, T4> GetTuple4<T1, T2, T3, T4>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagTupleNumI32 && c.Tag != TagTupleNumI64)
                 throw new InvalidOperationException("该列不是数值元组");
             int i = row * 4;
@@ -413,7 +754,9 @@ namespace {{NAMESPACE}}
         public List<Tuple2<T1, T2>> GetListTuple2<T1, T2>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             CheckNum1(c);
             ReadCountedRow(c, row, 2, out int count, out int leaf, out int ps);
             var list = new List<Tuple2<T1, T2>>(count);
@@ -429,7 +772,9 @@ namespace {{NAMESPACE}}
         public List<Tuple3<T1, T2, T3>> GetListTuple3<T1, T2, T3>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             CheckNum1(c);
             ReadCountedRow(c, row, 3, out int count, out int leaf, out int ps);
             var list = new List<Tuple3<T1, T2, T3>>(count);
@@ -446,7 +791,9 @@ namespace {{NAMESPACE}}
         public List<Tuple4<T1, T2, T3, T4>> GetListTuple4<T1, T2, T3, T4>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             CheckNum1(c);
             ReadCountedRow(c, row, 4, out int count, out int leaf, out int ps);
             var list = new List<Tuple4<T1, T2, T3, T4>>(count);
@@ -465,19 +812,21 @@ namespace {{NAMESPACE}}
         void ReadMapRow(TblBinColumn c, int row, int valueArity,
             out int entries, out int keyLeaf, out int valLeaf, out int keyStart, out int valStart)
         {
-            int pos = c.Offset + 18;
+            int countsStart = c.Offset + 19;
+            byte countWidth = Data[c.Offset + 18];
+            int countIndex = 0;
             keyLeaf = 0;
             valLeaf = 0;
             entries = 0;
             int totalKeys = 0;
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int ec = (int)ReadU32(Data, pos); pos += 4;
+                int ec = ReadCountAt(countsStart, ref countIndex, countWidth);
                 totalKeys += ec;
                 if (r < row) { keyLeaf += ec; valLeaf += ec * valueArity; }
                 else if (r == row) entries = ec;
             }
-            keyStart = pos;
+            keyStart = countsStart + (countIndex * countWidth + 7) / 8;
             int keyWidth = Data[c.Offset + 8];
             valStart = keyStart + (totalKeys * keyWidth + 7) / 8;
         }
@@ -485,7 +834,9 @@ namespace {{NAMESPACE}}
         public Dictionary<TK, TV> GetMap<TK, TV>(int col, int row,
             Func<long, TK> keyConv, Func<long, TV> valConv)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagMapNum) throw new InvalidOperationException("该列不是数值 Map");
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
@@ -505,7 +856,9 @@ namespace {{NAMESPACE}}
         public Dictionary<TK, Tuple2<T1, T2>> GetMapTuple2<TK, T1, T2>(int col, int row,
             Func<long, TK> keyConv, Func<long, T1> c1, Func<long, T2> c2)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagMapNum) throw new InvalidOperationException("该列不是数值 Map");
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
@@ -526,7 +879,9 @@ namespace {{NAMESPACE}}
         public Dictionary<TK, Tuple3<T1, T2, T3>> GetMapTuple3<TK, T1, T2, T3>(int col, int row,
             Func<long, TK> keyConv, Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagMapNum) throw new InvalidOperationException("该列不是数值 Map");
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
@@ -548,7 +903,9 @@ namespace {{NAMESPACE}}
         public Dictionary<TK, Tuple4<T1, T2, T3, T4>> GetMapTuple4<TK, T1, T2, T3, T4>(int col, int row,
             Func<long, TK> keyConv, Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagMapNum) throw new InvalidOperationException("该列不是数值 Map");
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
@@ -571,23 +928,27 @@ namespace {{NAMESPACE}}
         public List<Dictionary<TK, TV>> GetListMap<TK, TV>(int col, int row,
             Func<long, TK> keyConv, Func<long, TV> valConv)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagListMapNum) throw new InvalidOperationException("该列不是数值 List<Map>");
             long keyBase = ReadI64(Data, c.Offset);
             byte keyWidth = Data[c.Offset + 8];
             long valBase = ReadI64(Data, c.Offset + 9);
             byte valWidth = Data[c.Offset + 17];
-            int pos = c.Offset + 18;
+            int countsStart = c.Offset + 19;
+            byte countWidth = Data[c.Offset + 18];
+            int countIndex = 0;
             int keyLeaf = 0, valLeaf = 0, totalKeys = 0, mapCount = 0;
             int[] targetCounts = Array.Empty<int>();
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int mc = (int)ReadU32(Data, pos); pos += 4;
+                int mc = ReadCountAt(countsStart, ref countIndex, countWidth);
                 var rc = new int[mc];
                 int rowEntries = 0;
                 for (int m = 0; m < mc; m++)
                 {
-                    int ec = (int)ReadU32(Data, pos); pos += 4;
+                    int ec = ReadCountAt(countsStart, ref countIndex, countWidth);
                     rc[m] = ec;
                     rowEntries += ec;
                 }
@@ -595,7 +956,7 @@ namespace {{NAMESPACE}}
                 if (r < row) { keyLeaf += rowEntries; valLeaf += rowEntries; }
                 else if (r == row) { mapCount = mc; targetCounts = rc; }
             }
-            int keyStart = pos;
+            int keyStart = countsStart + (countIndex * countWidth + 7) / 8;
             int valStart = keyStart + (totalKeys * keyWidth + 7) / 8;
             var result = new List<Dictionary<TK, TV>>(mapCount);
             for (int m = 0; m < mapCount; m++)
@@ -615,7 +976,9 @@ namespace {{NAMESPACE}}
         public Dictionary<TK1, Dictionary<TK2, TV>> GetMapMap<TK1, TK2, TV>(int col, int row,
             Func<long, TK1> outerConv, Func<long, TK2> innerConv, Func<long, TV> valConv)
         {
-            var c = Columns[col];
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
             if (c.Tag != TagMapMapNum) throw new InvalidOperationException("该列不是数值 Map<Map>");
             long outerBase = ReadI64(Data, c.Offset);
             byte outerWidth = Data[c.Offset + 8];
@@ -623,18 +986,20 @@ namespace {{NAMESPACE}}
             byte innerWidth = Data[c.Offset + 17];
             long valBase = ReadI64(Data, c.Offset + 18);
             byte valWidth = Data[c.Offset + 26];
-            int pos = c.Offset + 27;
+            int countsStart = c.Offset + 28;
+            byte countWidth = Data[c.Offset + 27];
+            int countIndex = 0;
             int outerLeaf = 0, innerLeaf = 0, valLeaf = 0;
             int totalOuter = 0, totalInner = 0, outerCount = 0;
             int[] targetCounts = Array.Empty<int>();
-            for (int r = 0; r < RowCount; r++)
+            for (int r = 0; r < c.Count; r++)
             {
-                int oc = (int)ReadU32(Data, pos); pos += 4;
+                int oc = ReadCountAt(countsStart, ref countIndex, countWidth);
                 var rc = new int[oc];
                 int rowInner = 0;
                 for (int o = 0; o < oc; o++)
                 {
-                    int ic = (int)ReadU32(Data, pos); pos += 4;
+                    int ic = ReadCountAt(countsStart, ref countIndex, countWidth);
                     rc[o] = ic;
                     rowInner += ic;
                 }
@@ -643,7 +1008,7 @@ namespace {{NAMESPACE}}
                 if (r < row) { outerLeaf += oc; innerLeaf += rowInner; valLeaf += rowInner; }
                 else if (r == row) { outerCount = oc; targetCounts = rc; }
             }
-            int outerStart = pos;
+            int outerStart = countsStart + (countIndex * countWidth + 7) / 8;
             int innerStart = outerStart + (totalOuter * outerWidth + 7) / 8;
             int valStart = innerStart + (totalInner * innerWidth + 7) / 8;
             var result = new Dictionary<TK1, Dictionary<TK2, TV>>();
@@ -660,6 +1025,13 @@ namespace {{NAMESPACE}}
                 result[outerConv(ok)] = inner;
             }
             return result;
+        }
+
+        int ReadCountAt(int start, ref int index, byte width)
+        {
+            int v = width == 0 ? 0 : (int)ReadPackedBits(Data, start, index, width);
+            index++;
+            return v;
         }
 
         ulong ReadPackedBits(byte[] data, int start, int index, byte width)
@@ -750,7 +1122,7 @@ namespace {{NAMESPACE}}
             if (_length <= 0) _length = data.Length - _start;
             _pos = 4;
             int version = U16();
-            if (version != 2)
+            if (version != 3)
                 throw new InvalidDataException("不支持的二进制版本: " + version);
             Kind = U16();
             int colCount = U16();
@@ -776,12 +1148,20 @@ namespace {{NAMESPACE}}
                     Length = checked((int)U64()),
                     Count = RowCount,
                 };
+                if (c.Tag == TagDedup)
+                {
+                    c.InnerCount = (int)ReadU32(Data, c.Offset + 1);
+                    c.InnerLength = (int)ReadU32(Data, c.Offset + 5);
+                }
                 c.Packed = c.Tag == TagI32Packed || c.Tag == TagI64Packed || c.Tag == TagBoolPacked
                     || c.Tag == TagInt3I32 || c.Tag == TagInt3I64
                     || c.Tag == TagNum1I32 || c.Tag == TagNum1I64
                     || c.Tag == TagNum2I32 || c.Tag == TagNum2I64 || c.Tag == TagMapListNum
                     || c.Tag == TagTupleNumI32 || c.Tag == TagTupleNumI64
-                    || c.Tag == TagMapNum || c.Tag == TagListMapNum || c.Tag == TagMapMapNum;
+                    || c.Tag == TagMapNum || c.Tag == TagListMapNum || c.Tag == TagMapMapNum
+                    || c.Tag == TagDedup || c.Tag == TagInt3ShapePosI32 || c.Tag == TagInt3ShapePosI64
+                    || c.Tag == TagI32Delta || c.Tag == TagI64Delta
+                    || c.Tag == TagI32Rle || c.Tag == TagI64Rle;
                 if (c.Packed)
                 {
                     c.PackedBase = ReadI64(Data, c.Offset);
@@ -845,6 +1225,9 @@ namespace {{NAMESPACE}}
         public readonly List<string> Names = new List<string>();
         readonly Dictionary<string, (int offset, int length)> _entries =
             new Dictionary<string, (int offset, int length)>();
+        readonly Dictionary<int, (int offset, int length)> _byIndex =
+            new Dictionary<int, (int offset, int length)>();
+        readonly Dictionary<int, string> _nameByIndex = new Dictionary<int, string>();
 
         public static TblBinBundle Load(string path) => LoadFromBytes(File.ReadAllBytes(path));
 
@@ -863,13 +1246,31 @@ namespace {{NAMESPACE}}
             return true;
         }
 
+        public bool TryGetTable(int index, out TblBinTable table)
+        {
+            table = null;
+            if (!_byIndex.TryGetValue(index, out var e)) return false;
+            table = TblBinTable.LoadFromBytes(Data, e.offset, e.length);
+            return true;
+        }
+
+        /// <summary>序号 + 期望表名双重校验：序号错位/换包时返回 false，不会加载错表。</summary>
+        public bool TryGetTable(int index, string expectedName, out TblBinTable table)
+        {
+            table = null;
+            if (!_nameByIndex.TryGetValue(index, out var name) || name != expectedName) return false;
+            if (!_byIndex.TryGetValue(index, out var e)) return false;
+            table = TblBinTable.LoadFromBytes(Data, e.offset, e.length);
+            return true;
+        }
+
         void Parse()
         {
             if (!TblBinTable.LooksLikeBin(Data))
                 throw new InvalidDataException("不是 tablet 二进制文件（magic 不匹配）");
             int pos = 4;
             ushort version = TblBinTable.ReadU16(Data, pos); pos += 2;
-            if (version != 2) throw new InvalidDataException("不支持的二进制版本: " + version);
+            if (version != 3) throw new InvalidDataException("不支持的二进制版本: " + version);
             ushort kind = TblBinTable.ReadU16(Data, pos); pos += 2;
             if (kind != TblBinTable.KindBundle)
                 throw new InvalidDataException("不是 bundle（kind=" + kind + "）");
@@ -878,10 +1279,13 @@ namespace {{NAMESPACE}}
             {
                 int len = TblBinTable.ReadU16(Data, pos); pos += 2;
                 var name = Encoding.UTF8.GetString(Data, pos, len); pos += len;
+                int index = TblBinTable.ReadU16(Data, pos); pos += 2;
                 int offset = checked((int)TblBinTable.ReadU64(Data, pos)); pos += 8;
                 int length = checked((int)TblBinTable.ReadU64(Data, pos)); pos += 8;
                 Names.Add(name);
                 _entries[name] = (offset, length);
+                _byIndex[index] = (offset, length);
+                _nameByIndex[index] = name;
             }
         }
     }
