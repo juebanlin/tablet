@@ -394,7 +394,7 @@ UI 类型选择器分 [数据类型] / [引用类型] 两个 tab，但只是用�
 | — | Ref（@Xxx） | `1001`（id） | — |
 
 同一范式内每个 P 位置可独立选择基础类型（如 `Tuple2<int,str>` `Map<str,List<int>>`）。
-> 注意：`txt` 不能进入任何复合类型；`date` 只额外允许作为三层列表 `List<List<List<date>>>` 的叶子。三层列表叶子可以是基础标量或 `@Table` / `@Enum` 引用（存 id），不允许 Struct 引用。嵌套字符串用 `str`。
+> 注意：`txt` 不能进入任何复合类型；`date` 只额外允许作为三层列表 `List<List<List<date>>>` 的叶子。C# 风格 `T[] / T[][] / T[][][]` 分别等价于 `List<T> / List<List<T>> / List<List<List<T>>>`，规则一致。三层列表叶子可以是基础标量或 `@Table` / `@Enum` 引用（存 id），不允许 Struct 引用。嵌套字符串用 `str`。
 
 ### 7.4 分隔符配置
 
