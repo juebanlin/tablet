@@ -269,6 +269,7 @@ node crates/app-tauri/scripts/dev.mjs eval "<js 表达式>"          # 任意页
 - `verify-ref-picker.mjs`：枚举 / 表引用的表格展示（智能·全部列）/ 搜索 / 单击双击提交 / 列表多选
 - `verify-ref-sep.mjs`：项目列表分隔符改为 `#` 后的选择器拼值 / 拆分 / 引用名展示 / 还原
 - `verify-paste.mjs`：多行单元格（含 HTML 标签 / 引号）粘贴不拆行、按纯文本渲染、复制往返一致
+- `verify-struct.mjs`：flat / JSON Struct 创建、树图标、类型选择器过滤、非法字段保存拦截、encoding 创建后不可改（需 demo fixture）
 - `verify-validate-log.mjs`：主动验证明细进 UI 日志 / 重复验证先清旧块 / 日志文件追加（`WORKDIR` 可选）
 - `verify-univer.mjs`：Univer 窗口打开 / 每组一个窗口 / 编辑回写内存 / 主界面置灰只读 / 保存落盘（需先构建 `ui/univer/`；用 `WORKDIR=<工作区绝对路径>` 指明测试工作区）
 - `verify-audit.mjs`：列宽持久化 / 显示值与原值分离 / 保存失败提示 / 全局设置生效 / 导出预设（需 `WORKDIR` 与含 `hero/HeroBase` 的 full fixture）

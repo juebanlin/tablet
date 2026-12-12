@@ -34,6 +34,7 @@ pub enum NodeKind {
     Table,
     Constant,
     Enum,
+    Struct,
 }
 
 impl NodeKind {
@@ -42,6 +43,7 @@ impl NodeKind {
             NodeKind::Table => "table",
             NodeKind::Constant => "constant",
             NodeKind::Enum => "enum",
+            NodeKind::Struct => "struct",
         }
     }
 }

@@ -1630,6 +1630,11 @@ fn enum_depends_on(e: &EnumDef, names: &std::collections::HashSet<String>) -> bo
     e.rules.iter().any(|r| rule_refs_any(r, names))
 }
 
+/// Struct 是否依赖 `names` 里任一节点（字段类型里的 `@Xxx`）。
+fn struct_depends_on(st: &crate::model::StructDef, names: &std::collections::HashSet<String>) -> bool {
+    st.fields.iter().any(|f| type_refs_any(&f.tbl_type, names))
+}
+
 fn type_refs_any(tbl_type: &str, names: &std::collections::HashSet<String>) -> bool {
     match crate::types::TblType::parse(tbl_type) {
         Some(t) => t.ref_targets().iter().any(|r| names.contains(*r)),
@@ -3008,6 +3013,34 @@ impl ProjectEngine {
         });
     }
 
+    /// Struct 字段级错误在网格里的位置：`(字段行, 显示列)`。
+    ///
+    /// 字段名校验错误落在 name 列，其余（类型 / 引用）落在 type 列；
+    /// 「没有任何字段」这类整体错误不挂到具体格子。
+    pub fn struct_cell_errors(&self, group: &str, name: &str) -> Vec<(usize, usize)> {
+        let Some(st) = self.find_struct(group, name) else { return Vec::new(); };
+        let refs = RefIndex::build(&self.project().groups);
+        let structs = crate::validate::StructIndex::build(&self.project().groups);
+        let policy = &self.project().config.validate;
+        let mut out: Vec<(usize, usize)> = validate_struct_schema_with_refs(st, Some(&refs), Some(&structs))
+            .into_iter()
+            .filter(|e| policy.action(e.severity) == SeverityAction::Block)
+            .filter(|e| e.code != ValidationCode::SchemaEmptyFields)
+            .map(|e| {
+                let col = match e.code {
+                    ValidationCode::FieldNameInvalid
+                    | ValidationCode::FieldNameKeyword
+                    | ValidationCode::FieldNameDuplicate => 0,
+                    _ => 1,
+                };
+                (e.col, col)
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub fn commit_struct_cell(&mut self, group: &str, name: &str, row: usize, col: usize, val: String) {
         self.with_node_tx(group, name, NodeKind::Struct, "输入单元格", |engine| {
             if let Some(g) = engine.project_mut().groups.iter_mut().find(|g| g.name == group) {
@@ -3587,6 +3620,13 @@ impl ProjectEngine {
                         grew = true;
                     }
                 }
+                for st in &g.structs {
+                    if st.deleted || names.contains(&st.name) { continue; }
+                    if struct_depends_on(st, &names) {
+                        names.insert(st.name.clone());
+                        grew = true;
+                    }
+                }
             }
             if !grew { break; }
         }
@@ -3600,6 +3640,9 @@ impl ProjectEngine {
             }
             for e in &g.enums {
                 if !e.deleted && names.contains(&e.name) { out.push((g.name.clone(), e.name.clone())); }
+            }
+            for st in &g.structs {
+                if !st.deleted && names.contains(&st.name) { out.push((g.name.clone(), st.name.clone())); }
             }
         }
         out
@@ -3679,6 +3722,7 @@ impl ProjectEngine {
                 g.tables.iter().filter(|t| !t.deleted).map(|t| t.name.clone()).collect::<Vec<_>>(),
                 g.constants.iter().filter(|c| !c.deleted).map(|c| c.name.clone()).collect::<Vec<_>>(),
                 g.enums.iter().filter(|e| !e.deleted).map(|e| e.name.clone()).collect::<Vec<_>>(),
+                g.structs.iter().filter(|s| !s.deleted).map(|s| s.name.clone()).collect::<Vec<_>>(),
             ))
             .collect();
         let sep = self.project().schema.separators.clone();
@@ -3687,7 +3731,7 @@ impl ProjectEngine {
         let allow_ref = self.global_config.ui.as_ref()
             .map_or(true, |u| u.constant_ref_allowed);
         let policy = self.project().config.validate.clone();
-        for (gname, tables, constants, enums) in &groups {
+        for (gname, tables, constants, enums, structs) in &groups {
             for tname in tables {
                 self.revalidate_exact(&pid, gname, tname, &sep, &refs, &cidx, allow_ref, &policy);
             }
@@ -3696,6 +3740,9 @@ impl ProjectEngine {
             }
             for ename in enums {
                 self.revalidate_exact(&pid, gname, ename, &sep, &refs, &cidx, allow_ref, &policy);
+            }
+            for sname in structs {
+                self.revalidate_exact(&pid, gname, sname, &sep, &refs, &cidx, allow_ref, &policy);
             }
         }
     }
@@ -6861,6 +6908,37 @@ package = \"com.user.kept\"
         assert!(engine.can_undo(), "保存失败必须保留撤销栈");
         assert!(engine.undo(), "错误内容仍可撤销");
         assert_eq!(engine.find_table("g", "T").unwrap().records[0][0], "1");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn struct_schema_errors_participate_in_save_gate() {
+        let (dir, mut engine) = engine_with_saved_node("struct_save_gate", "g", "T");
+        let group = engine.project_mut().groups.iter_mut().find(|g| g.name == "g").unwrap();
+        group.structs.push(StructDef {
+            name: "S".into(),
+            original_name: "S".into(),
+            path: PathBuf::from("S.tbl"),
+            encoding: StructEncoding::Flat,
+            original_encoding: StructEncoding::Flat,
+            fields: vec![
+                StructField { name: "num".into(), tbl_type: "List<List<int>>".into(), desc: String::new() },
+                StructField { name: "type".into(), tbl_type: "int".into(), desc: String::new() },
+            ],
+            original_fields: Vec::new(),
+            dirty: true,
+            deleted: false,
+            saved: false,
+        });
+
+        engine.revalidate_all();
+        assert_eq!(
+            engine.struct_cell_errors("g", "S"),
+            vec![(0, 1), (1, 0)],
+            "复合类型标类型列，关键字标字段名列"
+        );
+        assert!(!engine.save_all(), "Struct schema 错误必须阻断保存");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

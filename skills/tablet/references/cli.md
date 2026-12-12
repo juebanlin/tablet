@@ -55,6 +55,7 @@ tablet-cli schema add-group --name <G> [--storage tbl|xlsx]
 tablet-cli schema add-table    --group <G> --name <N> [--tbl-fmt v2|v3]
 tablet-cli schema add-constant --group <G> --name <N>
 tablet-cli schema add-enum     --group <G> --name <N> --entry 1:NAME:说明 [--entry 2:OTHER]
+tablet-cli schema add-struct   --group <G> --name <N> [--encoding flat|json] --field NAME:TYPE[:DESC] [--field ...]
 
 tablet-cli schema export --out <file.tblschema> [--group G]... [--node G/N]... [--with-preset] \
                         [--meta-id ID] [--meta-name NAME] [--meta-category CAT] [--meta-version V]
@@ -89,6 +90,7 @@ tablet-cli schema delete-node  --group <G> --name <N>
 - 名字不合规 / 目标不存在 / 撞名 → exit 1，盘上零改动。
 - 项目有验证错误 → 保存中止，exit 1 并打印全部错误。
 - `add-enum` 的空枚举过不了校验，所以 `--entry` 必填。
+- `add-struct` 至少给一个 `--field`；`--encoding` 缺省 `flat`，创建后不可改。
 - 新建的空 Group 会保留；一个组最后一个节点被删掉时，组目录一并清理。
 
 ## validate

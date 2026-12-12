@@ -1,6 +1,6 @@
 # Struct 类型
 
-> **状态：普通 / 嵌套 / JSON Struct 定义与校验已实现；`@Struct`、`@JsonStruct`、`List<@Struct>`、`List<@JsonStruct>` 的 schema、值校验与 Java/C#/Go/C++/TS/Lua/GDScript 代码生成已实现；UI 类型/引用选择器待补。**
+> **状态：普通 / 嵌套 / JSON Struct 定义、校验、代码生成与 Tauri UI 均已实现。创建 Struct 时选择 flat / JSON 编码，创建后不可切换；`@Struct`、`@JsonStruct`、`List<@Struct>`、`List<@JsonStruct>` 的 schema、值校验与 Java/C#/Go/C++/TS/Lua/GDScript 代码生成已落地。**
 > 本文先定 `.tbl` / `.tblschema` / xlsx / manifest 的格式与实施顺序，代码按第 7 节分阶段落地。
 >
 > 路线固定为：
@@ -153,12 +153,15 @@ pub enum RefKind {
 - Struct 名 = 文件名，PascalCase；
 - 允许的字段类型：
   - `int` / `long` / `date` / `float` / `double` / `bool`
+  - `str`（值不能包含当前 flat 字段 / 元素分隔符）
   - `@Enum`
   - `@Table`
-- 普通 Struct 暂不支持 `str` / `txt`（后续版本再补字符串转义规则）；
+- 普通 Struct 不支持 `txt`（需要自由文本请用 JSON Struct）；
 - 禁止 `List` / `Map` / `Tuple` / `@Struct` 字段；
+- 字段名与 Table 列名 / Constant 属性名同规则：小写字母开头，只含小写字母、数字、下划线，且不能是 Java / Go / Lua 关键字；
 - 字段名在 Struct 内唯一；
-- 不要求 `id` 字段。
+- 不要求 `id` 字段；
+- `encoding` 在创建 Struct 时确定（UI：右键 → 新建 → `Struct（flat）` / `Struct（JSON）`），之后不允许切换。
 
 示例：
 
@@ -343,13 +346,20 @@ JSON codec 下，`List` 始终映射为 JSON array，不使用 flat 分隔符；
 1,1001,100;2,1002,50
 ```
 
+含 `str` 字段时（`Entry { id:int, label:str }`）：
+
+```text
+1,aaa;2,bbb
+```
+
 规则：
 
 - 字段按 Struct 定义顺序位置编码；
 - 每个元素字段数必须精确匹配；
 - 数值字段空值非法；
-- 普通 Struct 的 `str` / `txt` 暂不支持；
-- 直接 `@FlatStruct` 与 `List<@FlatStruct>` 都只含数值类字段；
+- `str` 字段可以正常使用，例如 `1,aaa;2,bbb`；但值本身不能包含 `Struct.field` / `List_Struct.list` / `List_Struct.field`，否则会破坏字段 / 元素拆分；
+- 普通 Struct 不支持 `txt`；需要自由文本（含分隔符 / 换行）请用 JSON Struct；
+- 直接 `@FlatStruct` 与 `List<@FlatStruct>` 都允许数值 / `str` / 枚举 / 表引用字段；
 - 数组元素不能为空。
 
 ### 5.3 JSON 值
@@ -402,8 +412,8 @@ ListStructField   / list_struct_field
 
 - `List_Struct.list != List_Struct.field`；
 - 两个分隔符不能互为前缀 / 包含关系；
-- 字段只能是数值 / 枚举 / 表引用（普通 Struct 的 `str` / `txt` 暂不支持）；
-- `List_Struct.list` 不能出现在元素值里（数值天然满足）。
+- 字段可以是数值 / `str` / 枚举 / 表引用（`txt` 不支持）；
+- `List_Struct.list` / `List_Struct.field` 不能出现在 `str` 值里（数值天然满足）。
 
 冲突时报 schema 错误：
 
@@ -430,6 +440,21 @@ Flat Struct 不能包含 JSON Struct
 JSON Struct 可以包含 JSON Struct，但禁止递归
 Flat Struct 只能包含标量 / 枚举 / 表引用
 ```
+
+### 6.4 GUI 创建、编辑与保存
+
+- Group 右键 → 新建：
+  - `Struct（flat）`
+  - `Struct（JSON）`
+- `encoding` 只在这里确定；创建后没有切换入口，`set_struct` 也会拒绝修改 encoding。
+- Struct 选中后使用网格编辑：`name` / `type` / `desc` 三列，类型列打开类型选择器。
+- flat Struct 的类型选择器只展示：
+  - 基础类型：`int` / `long` / `date` / `float` / `double` / `str` / `bool`；
+  - 引用类型：Table / Enum；
+  - 不展示 `txt`、Tuple / List / Map / Set、Struct 引用。
+- JSON Struct 的类型选择器不额外限制（含 `str` / `txt`、复合类型与 Struct 引用）。
+- Struct 字段名按 Table 列 / Constant 属性名规则校验；错误会标在网格对应格并阻断保存。
+- 保存前全量重校验覆盖 Struct；非法字段类型或关键字字段名会进入问题面板，保存返回失败。
 
 ## 7. 实施路线
 
@@ -512,13 +537,17 @@ Flat Struct 只能包含标量 / 枚举 / 表引用
 - `@FlatStruct` 直接值 / `List<@FlatStruct>`；
 - `@JsonStruct` 直接值 / `List<@JsonStruct>`；
 - flat list 分隔符冲突报错；
-- flat list 中出现 string / txt 报错；
+- flat list 中 `str` 值不含分隔符可正常通过；含分隔符或 `txt` 报错；
 - JSON Struct 缺字段 / 未知字段 / 类型错误；
 - flat 包含 JSON 报错；JSON 包含 flat 合法；
 - 递归引用报错；
 - 删除被引用节点报错；
 - Java / C# 代码生成与解析；
-- CLI / GUI 新建、编辑、保存、还原、复制粘贴。
+- CLI / GUI 新建、编辑、保存、还原、复制粘贴；
+- GUI 创建时选择 flat / JSON，创建后不能切换；
+- flat 类型选择器不出现复合类型 / str / txt / Struct 引用；
+- flat 字段填复合类型或语言关键字时标红并阻断保存；
+- Struct 列宽等视图状态可持久化。
 
 ## 10. 暂不做
 

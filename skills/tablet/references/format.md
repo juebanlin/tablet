@@ -80,7 +80,7 @@ Map_Map.kv  Map_Map.entry  Map_Map.inner_kv  Map_Map.inner_entry
 
 - `group`：`[A-Za-z0-9_一-鿿]+`，等价于 `config/` 下的目录名。
 - `Name`：`[A-Z][A-Za-z0-9_]*`，等价于 `.tbl` 文件名与生成类名；全项目唯一（忽略大小写）。
-- `mode`：`table` / `constant` / `enum`。
+- `mode`：`table` / `constant` / `enum` / `struct`；Struct 段头为 `[group/Name] struct flat|json`，字段行是 `name | type | desc`。
 - `xlsx`（可选）：该组是工作簿组；导入时生成 `config/<group>.xlsx`。同组所有 section 必须一致。
 
 组名 / 段名在**解析时**就校验，非法会带行号报错。
@@ -178,6 +178,20 @@ skills | List<int> | cs | 技能
 - 第一列必须是 `id | int | ...`（名字固定 `id`，类型固定 `int`）。
 - 字段名在同一张表内唯一。
 
+### Struct 段体
+
+```text
+[hero/RewardEntry] struct flat
+type   | @ItemType | 奖励类型
+itemId | @Item     | 道具 ID
+count  | int       | 数量
+```
+
+- 3 列：`字段名 | 类型 | 说明`，没有 export 列。
+- `struct flat` / `struct json` 写在段头；创建后编码不可改。
+- 字段名与 Table 列名同规则（小写字母开头，避开 Java/Go/Lua 关键字）。
+- 不带 `# @preset`；字段行直接写在段体里。
+
 ### Constant / Enum 段体
 
 段体必须为空，条目全部放进该段的 `# @preset`：
@@ -252,6 +266,28 @@ start_pos   | Tuple2<int,int> | 5,10 | cs | 出生坐标
 - `#` 开头的行是注释。行首 `#@color:RRGGBB` 是 Excel 往返用的行颜色标记，生成时不要写。
 - **拼错会报错，不会静默丢数据**：记录里出现未声明的字段名、`@field` 里出现
   `desc` / `export` / `type` 之外的属性，都会带 `[记录 id]` / 字段名报错。
+
+### Struct —— v3
+
+```text
+#!tbl v3
+#mode struct
+#encoding flat
+---
+
+@field count
+  desc:数量
+  type:int
+```
+
+- `#encoding` 只能是 `flat` / `json`，缺省 `flat`。
+- Struct 没有 `[id]` 数据块；`@field` 只认 `desc` / `type`，不认 `export` / `name`。
+- flat 字段可以是 `int / long / date / float / double / str / bool`、`@Enum`、`@Table`；
+  不支持 `txt`、`List / Map / Tuple / @Struct`。
+- flat `str` 值不能包含当前 `Struct.field` / `List_Struct.list` / `List_Struct.field`；
+  需要自由文本请用 JSON Struct。
+- JSON 字段允许 `str / txt`、复合类型与其它 Struct。
+- 字段名与 Table 列名同规则（小写字母开头，避开 Java/Go/Lua 关键字）。
 
 ### 普通列 —— `@aux`（非 tablet 规范列）
 

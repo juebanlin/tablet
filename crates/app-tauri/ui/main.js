@@ -353,7 +353,7 @@ function treeModel(rows) {
 }
 
 function nodeIcon(kind) {
-  return { table: "📊", constant: "📋", enum: "🔢" }[kind] || "📄";
+  return { table: "📊", constant: "📋", enum: "🔢", struct: "🧩" }[kind] || "📄";
 }
 
 function filterPass(row) {
@@ -1096,7 +1096,7 @@ async function pasteGroupFmt(project, storage) {
   $("pg-group").value = preview.group_name;
   $("pg-list").innerHTML = preview.nodes
     .map((n) => {
-      const kind = n.kind === "table" ? "📊 Table" : n.kind === "constant" ? "📋 Const" : "🔢 Enum";
+      const kind = n.kind === "table" ? "📊 Table" : n.kind === "constant" ? "📋 Const" : n.kind === "struct" ? "🧩 Struct" : "🔢 Enum";
       return `<div class="pg-row"><span class="pg-kind">${kind}</span><span class="pg-old" title="${escapeHtml(
         n.old_name,
       )}">${escapeHtml(n.old_name)}</span><span class="pg-arrow">→</span><input class="input" data-pg-old="${escapeHtml(
@@ -1306,7 +1306,8 @@ function groupMenu(t) {
         { label: "Table（v2）", disabled: locked, action: () => newNode(t.project, t.group, "table", "v2") },
         { label: "Constant", disabled: locked, action: () => newNode(t.project, t.group, "constant") },
         { label: "Enum", disabled: locked, action: () => newNode(t.project, t.group, "enum") },
-        { label: "Struct", disabled: locked, action: () => newStruct(t.project, t.group) },
+        { label: "Struct（flat）", disabled: locked, action: () => newStruct(t.project, t.group, "flat") },
+        { label: "Struct（JSON）", disabled: locked, action: () => newStruct(t.project, t.group, "json") },
       ],
     },
     {
@@ -1509,14 +1510,15 @@ async function deleteProject(project) {
   toast("项目已删除", "ok");
 }
 
-async function newStruct(project, group) {
+async function newStruct(project, group, encoding = "flat") {
+  const kindLabel = encoding === "json" ? "JSON" : "flat";
   const r = await openModal({
-    title: "新建 Struct",
+    title: `新建 Struct（${kindLabel}）`,
     placeholder: "PascalCase 名称，例如 RewardEntry",
     validate: (v) => invoke("validate_name", { project, group, kind: "struct", name: v, oldName: null }),
   });
   if (!r || !r.value) return;
-  await runOp("new_node", { project, group, kind: "struct", name: r.value, fmt: null });
+  await runOp("new_node", { project, group, kind: "struct", name: r.value, fmt: null, encoding });
   state.expandedProjects.add(project);
   state.expandedGroups.add(`${project}|${group}`);
   selectTree("struct", project, group, r.value);
@@ -4378,7 +4380,7 @@ const schemaState = {
   selectedIn: new Set(),
 };
 
-const SCHEMA_ICON = { table: "📊", constant: "📋", enum: "🔢" };
+const SCHEMA_ICON = { table: "📊", constant: "📋", enum: "🔢", struct: "🧩" };
 
 function schemaModeText() {
   if (schemaState.mode === "import") return { title: "导入 Schema", action: "导入" };

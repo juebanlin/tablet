@@ -699,6 +699,8 @@ pub struct TypeRefTargetInfo {
 pub struct TypePickerInfo {
     pub current: String,
     pub is_constant: bool,
+    /// 当前节点是 Struct 时给出其 encoding（flat / json）；其它节点为 None。
+    pub struct_encoding: Option<String>,
     /// constant 表是否允许引用类型（全局 [ui] constant_ref_allowed）
     pub allow_ref: bool,
     pub paradigms: Vec<TypeParadigmInfo>,
@@ -1244,6 +1246,7 @@ impl Backend {
         let kind = match kind {
             "constant" => tablet_core::local_state::NodeKind::Constant,
             "enum" => tablet_core::local_state::NodeKind::Enum,
+            "struct" => tablet_core::local_state::NodeKind::Struct,
             _ => tablet_core::local_state::NodeKind::Table,
         };
         let key = tablet_core::local_state::NodeKey {
@@ -1275,6 +1278,7 @@ impl Backend {
             "constant" => tablet_core::local_state::NodeKind::Constant,
             "enum" => tablet_core::local_state::NodeKind::Enum,
             "table" => tablet_core::local_state::NodeKind::Table,
+            "struct" => tablet_core::local_state::NodeKind::Struct,
             other => return Err(format!("未知节点类型: {other}")),
         };
         let widths = widths
@@ -1616,7 +1620,12 @@ impl Backend {
             kinds: vec!["text".into(), "type".into(), "text".into()],
             rows,
             display_rows: Vec::new(),
-            errors: Vec::new(),
+            errors: self
+                .engine
+                .struct_cell_errors(group, name)
+                .into_iter()
+                .map(|(r, c)| [r, c])
+                .collect(),
             data_count: st.fields.len(),
             editable_headers: false,
             ref_targets: self.ref_target_names(),
@@ -3079,6 +3088,17 @@ impl Backend {
                 .as_ref()
                 .map_or(true, |u| u.constant_ref_allowed);
 
+        // flat Struct 的字段只允许标量 / 枚举 / 表引用；UI 选择器直接过滤掉
+        // 组合类型、str/txt 与 Struct 引用，避免用户先选到非法类型再靠保存报错。
+        let struct_encoding = p
+            .groups
+            .iter()
+            .find(|g| g.name == group)
+            .and_then(|g| g.structs.iter().find(|s| !s.deleted && s.name == name))
+            .map(|s| s.encoding);
+        let flat_struct = struct_encoding == Some(tablet_core::model::StructEncoding::Flat);
+        let flat_bases = ["int", "long", "date", "float", "double", "str", "bool"];
+
         let mut refs = Vec::new();
         for g in &p.groups {
             for t in &g.tables {
@@ -3097,9 +3117,12 @@ impl Backend {
                 }
             }
         }
+        if flat_struct {
+            refs.retain(|r| !r.is_struct);
+        }
         refs.sort_by(|a, b| a.name.cmp(&b.name));
 
-        let paradigms: Vec<TypeParadigmInfo> = Paradigm::all_data()
+        let mut paradigms: Vec<TypeParadigmInfo> = Paradigm::all_data()
             .iter()
             .enumerate()
             .map(|(index, para)| TypeParadigmInfo {
@@ -3112,17 +3135,37 @@ impl Backend {
                     .collect(),
             })
             .collect();
+        if flat_struct {
+            // 只保留「基础类型」tab；引用类型走单独的 ref tab。
+            paradigms.retain(|p| p.index == 0);
+        }
+        let base_all: Vec<String> = BaseType::all()
+            .iter()
+            .map(|b| b.name().to_string())
+            .filter(|name| !flat_struct || flat_bases.contains(&name.as_str()))
+            .collect();
 
         let parsed = TblType::parse(current);
         let mut paradigm_index = None;
         let mut params = Vec::new();
         let mut ref_name = None;
+        let mut current_base = None;
         match &parsed {
             Some(t) if t.paradigm == Paradigm::Ref => {
-                ref_name = t.ref_name.clone();
+                let allowed_ref = !flat_struct
+                    || t.ref_name.as_deref().is_some_and(|n| refs.iter().any(|r| r.name == n));
+                if allowed_ref {
+                    ref_name = t.ref_name.clone();
+                }
             }
             Some(t) => {
                 paradigm_index = Paradigm::all_data().iter().position(|x| *x == t.paradigm);
+                if t.paradigm == Paradigm::Base {
+                    current_base = t.params.first().and_then(|p| match p {
+                        TypeParam::Base(b) => Some(b.name()),
+                        _ => None,
+                    });
+                }
                 params = t
                     .params
                     .iter()
@@ -3133,6 +3176,13 @@ impl Backend {
                     .collect();
             }
             None => {}
+        }
+        if flat_struct && ref_name.is_none() {
+            let base_ok = current_base.is_some_and(|b| flat_bases.contains(&b));
+            if !base_ok {
+                paradigm_index = Some(0);
+                params = vec!["int".to_string()];
+            }
         }
         // 没有当前值 / 解析失败：默认基础 int。
         if paradigm_index.is_none() && ref_name.is_none() {
@@ -3154,8 +3204,9 @@ impl Backend {
             current: current.to_string(),
             is_constant,
             allow_ref,
+            struct_encoding: struct_encoding.map(|e| e.as_str().to_string()),
             paradigms,
-            base_all: BaseType::all().iter().map(|b| b.name().to_string()).collect(),
+            base_all,
             base_nestable: BaseType::all_nestable().iter().map(|b| b.name().to_string()).collect(),
             map_keys: BaseType::map_key_types().iter().map(|b| b.name().to_string()).collect(),
             refs,
@@ -3664,13 +3715,26 @@ impl Backend {
         })
     }
 
-    pub fn new_node(&mut self, project: &str, group: &str, kind: &str, name: String, fmt: Option<String>) -> Result<(), String> {
+    pub fn new_node(
+        &mut self,
+        project: &str,
+        group: &str,
+        kind: &str,
+        name: String,
+        fmt: Option<String>,
+        encoding: Option<String>,
+    ) -> Result<(), String> {
         let pid = project.to_string();
         let g = group.to_string();
         let fmt_ver = fmt
             .as_deref()
             .and_then(tablet_core::tbl::TblVersion::parse_label)
             .unwrap_or(tablet_core::tbl::DEFAULT_TBL_VERSION);
+        let encoding = match encoding.as_deref() {
+            Some(s) => tablet_core::model::StructEncoding::parse(s)
+                .ok_or_else(|| format!("Struct 编码只接受 flat / json，收到 {s:?}"))?,
+            None => tablet_core::model::StructEncoding::Flat,
+        };
         let action = match kind {
             "constant" => ProjectAction::NewConstant { project_id: pid, group: g, name },
             "enum" => ProjectAction::NewEnum { project_id: pid, group: g, name },
@@ -3678,7 +3742,7 @@ impl Backend {
                 project_id: pid,
                 group: g,
                 name,
-                encoding: tablet_core::model::StructEncoding::Flat,
+                encoding,
             },
             _ => ProjectAction::NewTable {
                 project_id: pid,
@@ -3740,7 +3804,14 @@ impl Backend {
             .engine
             .find_struct_mut(group, name)
             .ok_or_else(|| format!("Struct 不存在: {group}/{name}"))?;
-        st.encoding = enc;
+        // encoding 在创建时确定；改它会改变已有数据的编码语义，不支持中途切换。
+        if enc != st.encoding {
+            return Err(format!(
+                "Struct 编码在创建时确定，不能从 {} 改为 {}",
+                st.encoding.as_str(),
+                enc.as_str()
+            ));
+        }
         st.fields = fields
             .into_iter()
             .map(|f| tablet_core::model::StructField {
@@ -3809,6 +3880,7 @@ impl Backend {
         let kind = match kind {
             "constant" => NodeKind::Constant,
             "enum" => NodeKind::Enum,
+            "struct" => NodeKind::Struct,
             _ => NodeKind::Table,
         };
         self.engine.clipboard_copy_node(project, group, name, kind);

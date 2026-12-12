@@ -203,10 +203,11 @@ fn new_node(
     kind: String,
     name: String,
     fmt: Option<String>,
+    encoding: Option<String>,
 ) -> Result<Snapshot, String> {
     let mut b = lock(&state)?;
     b.ensure_group_unlocked(&project, &group)?;
-    b.new_node(&project, &group, &kind, name, fmt)?;
+    b.new_node(&project, &group, &kind, name, fmt, encoding)?;
     Ok(b.snapshot())
 }
 

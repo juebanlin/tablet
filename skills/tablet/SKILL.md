@@ -30,7 +30,7 @@ allowed-tools:
 | 已有的项目加/改数据 | 直接改 `projects/<id>/config/<group>/<Name>.tbl` → `workspace save` |
 | 数据在 `.xlsx` 里的组（工作簿组） | 见 §五之二：用 `excel export-tbl` / `import-tbl` 编辑 `.tbl` 文本镜像；或 `excel export/import` 往返工作簿，不要手写 xlsx |
 | 用户给的是任意布局的 Excel | 先整理成标准 4 行表头后 `project import-xlsx`；或写 `.tblschema` + `util xlsx-to-tbl`。任意布局列映射没有 CLI 等价命令 |
-| 加一个组 / 表 / 常量 / 枚举 | `tablet-cli schema add-*`（会自动校验并落盘） |
+| 加一个组 / 表 / 常量 / 枚举 / Struct | `tablet-cli schema add-*`（会自动校验并落盘） |
 | 只想知道结构 | `tablet-cli schema show --fmt json` |
 | 看每个节点的有效校验规则 | `tablet-cli schema show --rules` |
 | 给某列加约束 | 新建模板写在 `.tblschema` 段内的 `# @rule`；已有项目直接编辑 `project.tblmanifest`（见 §五之三） |
@@ -224,7 +224,7 @@ max_level|int|100|cs|等级上限
   - 工作簿方式：`excel export --group G -o <file.xlsx>` / `excel import --group G --file <file.xlsx>`；
     导入会按表头更新**已有 Table 节点的字段结构**，但不能增删 sheet / 节点。
   - 文本镜像不含私有列；导入时私有列按原列号原样保留；manifest 里的规则 / `@display` 也保持原值。
-- 建组：`schema add-group --name G --storage xlsx`；之后 `add-table` / `add-constant` / `add-enum`
+- 建组：`schema add-group --name G --storage xlsx`；之后 `add-table` / `add-constant` / `add-enum` / `add-struct`
   自动落成 sheet（节点名 = sheet 名，必须 PascalCase 且 ≤31 字符）。
 - 已有组可原地换存储：`schema convert-group --group G --storage tbl|xlsx`（项目必须已保存；
   xlsx → tbl 时私有列保留为 `@aux`，非节点 sheet 要 `--drop-private-sheets`，样式会丢；
@@ -364,7 +364,7 @@ tablet-cli [-w <workdir>] [--project <id>] [--fmt json] <命令>
 | 项目 | `project list` / `info` / `new` / `rename` / `delete --confirm` / `clone` |
 | 原生导入 | `project import-tbl --id P [--group G] <PATH>...`；`project import-xlsx --id P <FILE.xlsx>` |
 | 模板驱动 Excel 取数 | `util xlsx-to-tbl <f.xlsx> --schema <tpl.tblschema> -o <dir>`（列名要匹配模板；任意布局没有 CLI 等价命令） |
-| 结构 | `schema show [--rules]`；`add-group --name G [--storage tbl\|xlsx]`；`add-table --group G --name N [--tbl-fmt v2\|v3]`；`add-constant --group G --name N`；`add-enum --group G --name N --entry 1:X:说明` |
+| 结构 | `schema show [--rules]`；`add-group --name G [--storage tbl\|xlsx]`；`add-table --group G --name N [--tbl-fmt v2\|v3]`；`add-constant --group G --name N`；`add-enum --group G --name N --entry 1:X:说明`；`add-struct --group G --name N --encoding flat|json --field name:type[:desc]` |
 | 导出结构 | `schema export --out <file> [--group G] [--node G/N] [--with-preset]`；`schema export --as-template --meta-id ID` |
 | 改名 / 删除 | `schema rename-group --old A --new B`；`schema rename-node --group G --old A --new B`；`schema delete-group --name G`；`schema delete-node --group G --name N` |
 | 验证 | `validate [--group G] [--node N] [--strict]` |

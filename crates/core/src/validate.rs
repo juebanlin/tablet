@@ -429,12 +429,24 @@ impl StructIndex {
     ) -> Option<String> {
         let info = self.lookup(name)?;
         if values.len() != info.field_types.len() {
+            let has_str = info.field_types.iter().any(|ty| {
+                TblType::parse(ty).is_some_and(|t| {
+                    t.paradigm == Paradigm::Base
+                        && matches!(t.params.first(), Some(TypeParam::Base(BaseType::Str)))
+                })
+            });
+            let hint = if has_str {
+                "；str 字段不能包含当前 flat 分隔符"
+            } else {
+                ""
+            };
             return Some(format!(
-                "Struct {} 需要 {} 个字段（{}），实际 {} 个",
+                "Struct {} 需要 {} 个字段（{}），实际 {} 个{}",
                 name,
                 info.field_types.len(),
                 info.field_names.join(field_sep),
-                values.len()
+                values.len(),
+                hint
             ));
         }
         for (i, (field, ty)) in info.field_names.iter().zip(info.field_types.iter()).enumerate() {
@@ -1377,14 +1389,14 @@ fn json_scalar(v: &serde_json::Value) -> Option<String> {
 }
 
 /// Struct 字段暂不支持字符串；后续需要时再补转义 / 分隔符规则。
-fn struct_type_has_string(ty: &TblType) -> bool {
-    ty.params.iter().any(|p| matches!(p, TypeParam::Base(BaseType::Str | BaseType::Txt)))
+fn struct_type_has_txt(ty: &TblType) -> bool {
+    ty.params.iter().any(|p| matches!(p, TypeParam::Base(BaseType::Txt)))
 }
 
 /// Struct 定义校验（@21 Phase 1）。
 ///
-/// 普通（flat）Struct 的字段只能是标量 / 枚举 / 表引用；`str` 只能是最后一个，
-/// `txt` 不允许。JSON Struct 暂只做基础类型解析，嵌套规则在 Phase 3 接入。
+/// 普通（flat）Struct 的字段只能是标量 / 枚举 / 表引用；`txt` 不允许，
+/// `str` 允许，但值不能包含当前 flat 字段 / 元素分隔符（保存前校验）。
 pub fn validate_struct_schema(def: &StructDef) -> Vec<ValidationError> {
     validate_struct_schema_with_refs(def, None, None)
 }
@@ -1460,10 +1472,10 @@ pub fn validate_struct_schema_with_refs(
                     col, None,
                 ).with_field(&f.name));
             }
-            if def.encoding == crate::model::StructEncoding::Flat && struct_type_has_string(&ty) {
+            if def.encoding == crate::model::StructEncoding::Flat && struct_type_has_txt(&ty) {
                 errors.push(ValidationError::schema(
                     ValidationCode::TypeInvalid,
-                    format!("普通 Struct 暂不支持 str / txt 字段：\"{}\"", f.name),
+                    format!("普通 Struct 不支持 txt 字段：\"{}\"（需要自由文本请用 JSON Struct）", f.name),
                     col, None,
                 ).with_field(&f.name));
             }
@@ -2049,13 +2061,52 @@ mod tests {
     }
 
     #[test]
-    fn flat_struct_rejects_str_but_json_struct_allows_it() {
+    fn flat_struct_allows_str_but_rejects_txt() {
         let flat = struct_def("Flat", crate::model::StructEncoding::Flat, &[("name", "str")]);
+        assert!(validate_struct_schema_with_refs(&flat, None, None).is_empty());
+        let bad = struct_def("Bad", crate::model::StructEncoding::Flat, &[("text", "txt")]);
+        let errs = validate_struct_schema_with_refs(&bad, None, None);
+        assert!(errs.iter().any(|e| e.message.contains("不支持 txt")), "{errs:?}");
+        let json = struct_def("Json", crate::model::StructEncoding::Json, &[("name", "str"), ("text", "txt")]);
+        assert!(validate_struct_schema_with_refs(&json, None, None).is_empty());
+    }
+
+    #[test]
+    fn flat_struct_str_values_survive_flat_lists() {
+        let entry = struct_def(
+            "Entry",
+            crate::model::StructEncoding::Flat,
+            &[("id", "int"), ("label", "str")],
+        );
+        let index = struct_index(&[entry]);
+        let sep = crate::types::SeparatorsSection::default();
+        assert!(index.validate_flat_value("Entry", "1,aaa", &sep, None).is_none());
+        assert!(index
+            .validate_flat_list_value("Entry", "1,aaa;2,bbb", &sep, None)
+            .is_none());
+        // str 里出现字段分隔符会拆出多余字段，必须带提示地拦下。
+        let err = index
+            .validate_flat_value("Entry", "1,a,bb", &sep, None)
+            .expect("多余字段应报错");
+        assert!(err.contains("str 字段不能包含当前 flat 分隔符"), "{err}");
+    }
+
+    #[test]
+    fn flat_struct_rejects_composite_and_keyword_fields() {
+        let flat = struct_def(
+            "Flat",
+            crate::model::StructEncoding::Flat,
+            &[("num", "List<List<int>>"), ("type", "int")],
+        );
         let errs = validate_struct_schema_with_refs(&flat, None, None);
-        assert!(errs.iter().any(|e| e.message.contains("暂不支持 str")), "{errs:?}");
-        let json = struct_def("Json", crate::model::StructEncoding::Json, &[("name", "str")]);
-        let errs = validate_struct_schema_with_refs(&json, None, None);
-        assert!(errs.is_empty(), "{errs:?}");
+        assert!(
+            errs.iter().any(|e| e.message.contains("不允许使用复合类型")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.code == ValidationCode::FieldNameKeyword && e.field == "type"),
+            "{errs:?}"
+        );
     }
 
 }
