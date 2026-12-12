@@ -346,16 +346,6 @@ impl TblType {
     }
     fn parse_inner(s: &str) -> Option<Self> {
         let s = s.trim();
-        // C# 风格数组别名：int[] / int[][] / int[][][] -> List / ListList / ListListList。
-        let (base, dims) = strip_array_dims(s);
-        if dims > 0 {
-            return match dims {
-                1 => parse_type_param(base).map(|p| TblType { paradigm: Paradigm::List, params: vec![p], ref_name: None }),
-                2 => parse_type_param(base).map(|p| TblType { paradigm: Paradigm::ListList, params: vec![p], ref_name: None }),
-                3 => parse_scalar_param(base).map(|p| TblType { paradigm: Paradigm::ListListList, params: vec![p], ref_name: None }),
-                _ => None,
-            };
-        }
         // 引用类型：@Xxx
         if let Some(name) = parse_ref_name(s) {
             return Some(TblType::new_ref(name));
@@ -1515,16 +1505,6 @@ impl Paradigm {
     }
 }
 
-fn strip_array_dims(s: &str) -> (&str, usize) {
-    let mut t = s.trim();
-    let mut dims = 0;
-    while let Some(inner) = t.strip_suffix("[]") {
-        t = inner.trim_end();
-        dims += 1;
-    }
-    (t, dims)
-}
-
 fn strip_wrapper<'a>(s: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
     s.strip_prefix(prefix)?.strip_suffix(suffix)
 }
@@ -1946,25 +1926,5 @@ mod tests {
                 t.validate_value(&example, &sep)
             );
         }
-    }
-
-    #[test]
-    fn parses_c_style_array_aliases() {
-        let t = TblType::parse("int[]").unwrap();
-        assert_eq!(t.paradigm, Paradigm::List);
-        assert_eq!(t.to_type_string(), "List<int>");
-        let t = TblType::parse("int[][]").unwrap();
-        assert_eq!(t.paradigm, Paradigm::ListList);
-        assert_eq!(t.to_type_string(), "List<List<int>>");
-        let t = TblType::parse("int[][][]").unwrap();
-        assert_eq!(t.paradigm, Paradigm::ListListList);
-        assert_eq!(t.to_type_string(), "List<List<List<int>>>");
-        let t = TblType::parse("@Hero[]").unwrap();
-        assert_eq!(t.paradigm, Paradigm::List);
-        assert_eq!(t.to_type_string(), "List<@Hero>");
-        assert!(TblType::parse("date[][][]").is_some());
-        assert!(TblType::parse("date[]").is_none());
-        assert!(TblType::parse("txt[]").is_none());
-        assert!(TblType::parse("int[][][][]").is_none());
     }
 }
