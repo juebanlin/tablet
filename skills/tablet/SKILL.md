@@ -62,7 +62,7 @@ tablet-cli -w <workdir> --project demo export all -o artifacts/demo
 只要数据：`export data --json`；只要某种代码：`export code --java`。
 C#/Unity 需要二进制数据时：`export data --bin`（整项目 `bin/config.bytes`）或
 `export data --bin-split`（`bin/parts/<Node>.bytes`），两者可同时用；默认只含客户端列（`cs+c`），
-服务端用 `--bin-side server|all`；BIN v5 对所有列先做值去重，全量包再对跨表相同类型的唯一值做全局池；唯一值按类型走 bitpack / shape 字典 / 位置流 / delta / RLE / 分层 / 长度字典 / 字符串前缀复用；`--bin-level fast` 可关闭分层换取更低分配；每张表生成 `LoadAll`（急加载）/ `LoadLazy`（按需物化）/ `Scan`（不建行对象）三种入口；读取器和实测见 docs/20。
+服务端用 `--bin-side server|all`；BIN v5 对所有列先做值去重，全量包再对跨表相同类型的唯一值做全局池；唯一值按类型走 bitpack / shape 字典 / 位置流 / delta / RLE / 分层 / 长度字典 / 字符串前缀复用；`--bin-level fast` 可关闭分层换取更低分配；每张表生成 `Tbl_LoadAll`（急加载）/ `Tbl_LoadLazy`（按需物化）/ `Tbl_Scan`（不建行对象）三种入口；`Tbl_Scan*` 直接接受 split 单表 bytes，`Loader.LoadAllLazy` 批量登记懒加载，`Tbl_MaterializeAll` 可全表物化；读取器和实测见 docs/20。
 
 ## 三、硬规则（写错就一定失败）
 
