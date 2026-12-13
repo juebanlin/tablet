@@ -417,7 +417,8 @@ pub fn export_all_lua(project: &Project) -> Result<super::ExportResult> {
     for group in &project.groups {
         for table in &group.tables {
             if table.deleted { continue; }
-            let lua = export_table_lua_structs(table, sep, &structs);
+            let eff = table.effective_for(crate::type_pair::Side::Client);
+            let lua = export_table_lua_structs(&eff, sep, &structs);
             let file_path = output_dir.join(format!("{}.lua", &table.name));
             collected.push((file_path, lua.clone()));
         }

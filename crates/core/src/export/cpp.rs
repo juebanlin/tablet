@@ -746,7 +746,8 @@ pub fn export_all_cpp(project: &Project) -> Result<super::ExportResult> {
         }
         for table in &group.tables {
             if table.deleted { continue; }
-            let content = gen_table_header(table, ns, &enum_names, &structs, &json_structs, custom_regions);
+            let eff = table.effective_for(crate::type_pair::Side::Server);
+            let content = gen_table_header(&eff, ns, &enum_names, &structs, &json_structs, custom_regions);
             collect(&output_dir, &format!("{}Tpl.h", table.name), &content);
             all_tables.push(table.name.clone());
         }

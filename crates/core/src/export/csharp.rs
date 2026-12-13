@@ -46,6 +46,13 @@ impl CSharpRuntime {
     /// 等 API；Unity 目标一律走 BitConverter，避免让使用者记得加 `TBLBIN_NO_SPAN`。
     /// .NET（服务端）与 Godot 4（.NET 6）默认支持 Span。
     fn default_uses_span(self) -> bool { !matches!(self, CSharpRuntime::Unity) }
+    fn side(self) -> crate::type_pair::Side {
+        match self {
+            CSharpRuntime::Dotnet => crate::type_pair::Side::Server,
+            _ => crate::type_pair::Side::Client,
+        }
+    }
+
     fn loader_tpl(self) -> &'static str {
         match self {
             CSharpRuntime::Dotnet => TPL_LOADER_DOTNET,
@@ -75,6 +82,10 @@ fn export_visible(export: &Export, runtime: CSharpRuntime) -> bool {
     } else {
         matches!(export, Export::ClientServer | Export::ClientOnly)
     }
+}
+
+fn field_export_visible(f: &crate::model::FieldDef, runtime: CSharpRuntime) -> bool {
+    f.exported(runtime.side())
 }
 
 fn cs_base_type(bt: BaseType) -> &'static str {
@@ -539,7 +550,7 @@ fn cs_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<Str
 /// 而且客户端本来就不该加载这张表。因此这类表在客户端产物里整体跳过。
 fn table_has_visible_fields(table: &Table, runtime: CSharpRuntime) -> bool {
     table.schema.fields.iter()
-        .any(|f| !f.is_aux() && export_visible(&f.export, runtime))
+        .any(|f| !f.is_aux() && field_export_visible(f, runtime))
 }
 
 fn gen_table_class(table: &Table, ns: &str, runtime: CSharpRuntime, enum_names: &HashSet<String>, structs: &HashSet<String>, json_structs: &HashSet<String>, custom_regions: bool) -> String {
@@ -1241,7 +1252,8 @@ pub fn export_all_csharp(project: &Project, runtime: CSharpRuntime) -> Result<su
         }
         for table in &group.tables {
             if table.deleted || !table_has_visible_fields(table, runtime) { continue; }
-            let content = gen_table_class(table, ns, runtime, &enum_names, &structs, &json_structs, custom_regions);
+            let eff = table.effective_for(runtime.side());
+            let content = gen_table_class(&eff, ns, runtime, &enum_names, &structs, &json_structs, custom_regions);
             collect(&output_dir, &format!("{}Tpl.cs", table.name), &content);
         }
         for constant in &group.constants {
@@ -1312,6 +1324,37 @@ using System;"), "got:
 #define TBLBIN_NO_SPAN
 "), "got:
 {}", dotnet);
+    }
+
+    #[test]
+    fn dual_types_generate_per_side() {
+        let mut table = super::super::test_fixtures::table("T", vec![
+            super::super::test_fixtures::field("id", "ID", "int"),
+            super::super::test_fixtures::field("value", "值", "txt::int"),
+        ]);
+        table.schema.fields[1].export = Export::Dual;
+        let client = gen_table_class(
+            &table.effective_for(crate::type_pair::Side::Client),
+            "Game.Config.Client",
+            CSharpRuntime::Unity,
+            &no_enums(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            false,
+        );
+        assert!(client.contains("public string Value"), "got:
+{}", client);
+        let server = gen_table_class(
+            &table.effective_for(crate::type_pair::Side::Server),
+            "Game.Config.Server",
+            CSharpRuntime::Dotnet,
+            &no_enums(),
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            false,
+        );
+        assert!(server.contains("public int Value"), "got:
+{}", server);
     }
 
     #[test]

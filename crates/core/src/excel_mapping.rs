@@ -759,6 +759,7 @@ pub fn parse_export_value(raw: &str) -> Option<Export> {
         "客户端" => Some(Export::ClientOnly),
         "服务器" => Some(Export::ServerOnly),
         "不导出" => Some(Export::None),
+        "双端异构" => Some(Export::Dual),
         _ => None,
     }
 }
@@ -865,11 +866,19 @@ pub fn field_issues(fields: &[MappedField], type_row: u32) -> Vec<FieldIssue> {
         if !names.insert(f.target_name.to_lowercase()) {
             out.push(FieldIssue { index: i, message: format!("字段名重复: {}", f.target_name) });
         }
-        if type_row == 0 && crate::types::TblType::parse(&f.tbl_type).is_none() {
-            out.push(FieldIssue {
-                index: i,
-                message: format!("字段 {} 的类型不合法: {}", f.target_name, f.tbl_type),
-            });
+        if type_row == 0 {
+            let ok = if f.export == Export::Dual {
+                crate::type_pair::parse(&f.tbl_type)
+                    .is_ok_and(|p| p.canonical == "txt" || crate::types::TblType::parse(&p.canonical).is_some())
+            } else {
+                crate::types::TblType::parse(&f.tbl_type).is_some()
+            };
+            if !ok {
+                out.push(FieldIssue {
+                    index: i,
+                    message: format!("字段 {} 的类型不合法: {}", f.target_name, f.tbl_type),
+                });
+            }
         }
         if f.source_col == 0 {
             out.push(FieldIssue { index: i, message: format!("字段 {} 没有选择源列", f.target_name) });

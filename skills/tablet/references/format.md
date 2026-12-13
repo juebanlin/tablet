@@ -210,6 +210,9 @@ start_pos   | Tuple2<int,int> | 5,10 | cs | 出生坐标
 ```
 
 常量 5 列：`name | type | value | export | desc`（导出码同样只认短码）。
+
+`export: d` 时 type 单元格写 `client::server`（空侧 = 不导出），例如 `txt::int`；
+`.tblschema` 的 type 列同样写 `txt::int`，不要拆成两列。其它 export 模式不允许 `::`。
 枚举 3 列：`id | name | desc`。
 
 > 为什么强制：旧格式允许直接写在段体里，现在只保留一条路径——`# @preset`。

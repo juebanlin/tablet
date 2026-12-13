@@ -90,13 +90,14 @@ impl TableCodec for V2Codec {
              aux: None, source_col: None,});
         }
 
+        for f in &field_defs { validate_type_cell(path, f)?; }
         let records: Vec<Vec<String>> = data_lines.iter()
             .filter(|l| !l.trim().is_empty())
             .map(|line| {
                 let raw = split_row(line);
                 raw.iter().enumerate().map(|(i, s)| {
-                    let tp = field_defs.get(i).map(|f| f.tbl_type.as_str()).unwrap_or("txt");
-                    decode(s, tp)
+                    let tp = field_defs.get(i).map(|f| f.canonical_type()).unwrap_or_else(|| "txt".to_string());
+                    decode(s, &tp)
                 }).collect()
             }).collect();
 
@@ -139,6 +140,19 @@ impl TableCodec for V2Codec {
 }
 
 // ===== V3 codec =====
+
+fn validate_type_cell(path: &Path, f: &FieldDef) -> Result<()> {
+    if f.is_aux() {
+        return Ok(());
+    }
+    if f.is_dual() {
+        crate::type_pair::parse(&f.tbl_type)
+            .map_err(|e| anyhow::anyhow!("{}: @field {} 的类型 {:?} 不合法：{}", path.display(), f.name, f.tbl_type, e))?;
+    } else if f.tbl_type.contains("::") {
+        bail!("{}: @field {} 使用了 `::`，但 export 不是 d", path.display(), f.name);
+    }
+    Ok(())
+}
 
 pub struct V3Codec;
 
@@ -254,7 +268,7 @@ impl TableCodec for V3Codec {
                     // 导出少一个字段，直到运行时才发现。
                     match field_defs.iter().position(|fd| fd.name == key) {
                         Some(idx) => {
-                            let tp = field_defs[idx].tbl_type.clone();
+                            let tp = field_defs[idx].canonical_type();
                             while r.len() <= idx { r.push(String::new()); }
                             r[idx] = decode(val, &tp);
                         }
@@ -271,6 +285,7 @@ impl TableCodec for V3Codec {
 
         if let Some(f) = cur_field { field_defs.push(f); }
         if let Some(r) = cur_record { records.push(r); }
+        for f in &field_defs { validate_type_cell(path, f)?; }
 
         // id column defaults: if user didn't define @field id, prepend it
         if field_defs.first().map_or(true, |f| f.name != "id") {

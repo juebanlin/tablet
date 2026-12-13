@@ -1550,18 +1550,34 @@ pub(crate) fn schema_hash_table_with_structs_side(
     for f in &table.schema.fields {
         if !include_field(f, side) { continue; }
         push_str(&mut buf, &f.name);
-        push_str(&mut buf, &f.tbl_type);
+        let ty = field_type_for(f, side);
+        push_str(&mut buf, &ty);
         // schema hash 用逻辑 tag；bitpack 只是存储编码，不改变 schema。
-        buf.push(tag_of_with_structs(TblType::parse(&f.tbl_type).as_ref(), structs));
+        buf.push(tag_of_with_structs(TblType::parse(&ty).as_ref(), structs));
     }
     fnv1a64(&buf)
 }
 
+/// BIN 该侧实际使用的类型；`All` 用 canonical（双端异构时无法同时写两种类型）。
+fn field_type_for(f: &crate::model::FieldDef, side: BinSide) -> String {
+    use crate::type_pair::Side;
+    match side {
+        BinSide::Client => f.type_for(Side::Client).unwrap_or_else(|| f.canonical_type()),
+        BinSide::Server => f.type_for(Side::Server).unwrap_or_else(|| f.canonical_type()),
+        BinSide::All => f.canonical_type(),
+    }
+}
+
 /// BIN 是否包含该表列。id 是客户端字典 key，即使标了 s 也要保留。
 fn include_field(f: &crate::model::FieldDef, side: BinSide) -> bool {
+    use crate::type_pair::Side;
     if f.is_aux() { return false; }
     if f.name == "id" { return true; }
-    side.includes(&f.export)
+    match side {
+        BinSide::Client => f.exported(Side::Client),
+        BinSide::Server => f.exported(Side::Server),
+        BinSide::All => f.exported(Side::Client) || f.exported(Side::Server),
+    }
 }
 
 /// 只写该表实际用到的分隔符；BIN 不再把 40 个 key 复制到每个节点。
@@ -1575,7 +1591,8 @@ fn sep_pairs_for_table(
     let mut all = false;
     for f in &table.schema.fields {
         if !include_field(f, side) { continue; }
-        let Some(t) = TblType::parse(&f.tbl_type) else { continue };
+        let ty = field_type_for(f, side);
+        let Some(t) = TblType::parse(&ty) else { continue };
         if structs.is_some_and(|set| is_struct_type(&t, set)) {
             // Struct 原文内部还需要 Struct/List_Struct/嵌套容器分隔符；按全量保留最稳。
             all = true;
@@ -1619,16 +1636,19 @@ fn encode_table_with_structs(
         .iter()
         .enumerate()
         .filter(|(_, f)| include_field(f, side))
-        .map(|(ci, f)| ColSpec::new_typed(
-            f.name.clone(),
-            f.tbl_type.clone(),
-            tag_of_with_structs(TblType::parse(&f.tbl_type).as_ref(), structs),
-            table.records.iter().map(|r| r.get(ci).cloned().unwrap_or_default()).collect(),
-            sep,
-            structs,
-            pool,
-            level,
-        ))
+        .map(|(ci, f)| {
+            let ty = field_type_for(f, side);
+            ColSpec::new_typed(
+                f.name.clone(),
+                ty.clone(),
+                tag_of_with_structs(TblType::parse(&ty).as_ref(), structs),
+                table.records.iter().map(|r| r.get(ci).cloned().unwrap_or_default()).collect(),
+                sep,
+                structs,
+                pool,
+                level,
+            )
+        })
         .collect();
     encode_payload(
         &table.name,
@@ -1802,11 +1822,12 @@ fn build_bin_pool(
                 if !include_field(f, filter.bin_side) {
                     continue;
                 }
+                let ty = field_type_for(f, filter.bin_side);
                 let mut seen = HashSet::new();
                 for r in &table.records {
                     let v = r.get(ci).cloned().unwrap_or_default();
                     if seen.insert(v.clone()) {
-                        *freq.entry(f.tbl_type.clone()).or_default().entry(v).or_insert(0) += 1;
+                        *freq.entry(ty.clone()).or_default().entry(v).or_insert(0) += 1;
                     }
                 }
             }
@@ -1888,7 +1909,30 @@ fn bin_output_dir(project: &Project) -> std::path::PathBuf {
 }
 
 /// 单文件模式：整项目一个 `<data_output>/bin/config.bytes`。
+fn ensure_all_side_supported(project: &Project, filter: &DataFilter) -> Result<()> {
+    use crate::type_pair::Side;
+    if filter.bin_side != BinSide::All {
+        return Ok(());
+    }
+    for group in &project.groups {
+        if !filter.matches_group(&group.name) { continue; }
+        for table in &group.tables {
+            if table.deleted || !filter.matches_node(&table.name) { continue; }
+            for f in &table.schema.fields {
+                if f.is_aux() || !f.is_dual() { continue; }
+                if let (Some(c), Some(s)) = (f.type_for(Side::Client), f.type_for(Side::Server)) {
+                    if c != s {
+                        anyhow::bail!("--bin-side all 不支持双端异构字段 {}（client/server 类型不同）；请分别导出 client / server", f.name);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn export_all_bin(project: &Project, filter: &DataFilter) -> Result<ExportResult> {
+    ensure_all_side_supported(project, filter)?;
     let output_dir = bin_output_dir(project);
     let structs: std::collections::HashSet<String> = project
         .groups
@@ -1905,6 +1949,7 @@ pub fn export_all_bin(project: &Project, filter: &DataFilter) -> Result<ExportRe
 
 /// 多文件模式：每节点一个 `<Node>.bytes`，内容与 bundle 里的单个 payload 完全一致。
 pub fn export_all_bin_parts(project: &Project, filter: &DataFilter) -> Result<ExportResult> {
+    ensure_all_side_supported(project, filter)?;
     let output_dir = bin_parts_dir(project);
     let files = collect_table_payloads(project, filter, None)
         .into_iter()

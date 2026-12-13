@@ -2548,8 +2548,113 @@ function confirmTypeSelector() {
   }
 }
 
+// ── 双端异构类型（export: d）────────────────────────────
+// 两栏复用同一个「选择类型」对话框：点某一侧的选择按钮时，把该侧当前类型传进去。
+let dtsState = null;
+
+function splitDualType(raw) {
+  const s = String(raw || "");
+  const i = s.indexOf("::");
+  return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 2)];
+}
+
+function renderDualType() {
+  const s = dtsState;
+  if (!s) return;
+  for (const side of ["client", "server"]) {
+    const off = !!s.off[side];
+    const box = document.querySelector(`[data-dts-side="${side}"]`);
+    box?.classList.toggle("dts-disabled", off);
+    const cur = document.querySelector(`[data-dts-current="${side}"]`);
+    if (cur) cur.textContent = off ? "不导出" : s.values[side] || "（未选择）";
+    const pick = document.querySelector(`[data-dts-pick="${side}"]`);
+    if (pick) pick.disabled = off;
+    const cb = document.querySelector(`[data-dts-off="${side}"]`);
+    if (cb) cb.checked = off;
+  }
+  const c = s.off.client ? "" : s.values.client;
+  const v = s.off.server ? "" : s.values.server;
+  const result = `${c}::${v}`;
+  const out = $("dts-result");
+  if (out) out.textContent = result;
+  const ok = $("dts-ok");
+  const err = $("dts-error");
+  if (ok) ok.disabled = false;
+  if (err) err.textContent = !c && !v ? "两侧都不导出（等价于 N）" : "";
+}
+
+/** 打开双端类型选择器；返回 Promise<string|null>。 */
+async function openDualTypeSelector(target) {
+  if (dtsState) {
+    dtsState.resolve?.(null);
+    dtsState = null;
+    $("dual-type-selector").hidden = true;
+  }
+  const [client, server] = splitDualType(target.current || "");
+  dtsState = {
+    target,
+    values: { client, server },
+    off: { client: !client, server: !server },
+    resolve: null,
+  };
+  $("dual-type-selector").hidden = false;
+  renderDualType();
+  return new Promise((resolve) => { if (dtsState) dtsState.resolve = resolve; });
+}
+
+function closeDualTypeSelector(value) {
+  if (!dtsState) return;
+  const resolve = dtsState.resolve;
+  dtsState = null;
+  $("dual-type-selector").hidden = true;
+  resolve?.(value);
+}
+
+function initDualTypeSelector() {
+  $("dual-type-selector").addEventListener("click", async (e) => {
+    if (e.target.closest("#dts-cancel")) return closeDualTypeSelector(null);
+    if (e.target.closest("#dts-ok")) {
+      const s = dtsState;
+      if (!s) return;
+      const c = s.off.client ? "" : s.values.client;
+      const v = s.off.server ? "" : s.values.server;
+      return closeDualTypeSelector(`${c}::${v}`);
+    }
+    const pick = e.target.closest("[data-dts-pick]");
+    const current = e.target.closest("[data-dts-current]");
+    const side = pick?.dataset.dtsPick || current?.dataset.dtsCurrent;
+    if (side) {
+      const s = dtsState;
+      if (!s || s.off[side]) return;
+      $("dual-type-selector").hidden = true;
+      const value = await openTypeSelector({
+        ...s.target,
+        dual: false,
+        current: s.values[side] || "",
+      });
+      $("dual-type-selector").hidden = false;
+      if (value != null && dtsState === s) {
+        s.values[side] = value;
+        s.off[side] = false;
+        renderDualType();
+      }
+    }
+  });
+  $("dual-type-selector").addEventListener("change", (e) => {
+    const cb = e.target.closest("[data-dts-off]");
+    if (!cb || !dtsState) return;
+    const side = cb.dataset.dtsOff;
+    dtsState.off[side] = cb.checked;
+    renderDualType();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("dual-type-selector").hidden && $("modal").hidden) closeDualTypeSelector(null);
+  });
+}
+
 /** 打开类型选择器；返回 Promise<string|null>。 */
 async function openTypeSelector(target) {
+  if (target?.dual) return openDualTypeSelector(target);
   const sel = state.selected;
   if (!sel || !sel.name) return null;
   if (tsState) {
@@ -6387,6 +6492,7 @@ function boot() {
   initModals();
   initStructEditor();
   initTypeSelector();
+  initDualTypeSelector();
   initPasteGroupDialog();
   initProjectDialogs();
   initRulesEditor();

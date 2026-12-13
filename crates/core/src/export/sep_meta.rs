@@ -18,12 +18,12 @@ fn collect_from_type(s: &str, used: &mut BTreeSet<SepKey>) {
 
 /// 返回该 table 中**导出字段**用到的分隔符集合。
 pub fn collect_used_sep_keys_table(table: &Table) -> BTreeSet<SepKey> {
-    use crate::model::Export;
+    use crate::type_pair::Side;
     let mut used = BTreeSet::new();
     for f in &table.schema.fields {
         if f.is_aux() { continue; }
-        if matches!(f.export, Export::ClientServer | Export::ServerOnly) {
-            collect_from_type(&f.tbl_type, &mut used);
+        if f.exported(Side::Client) || f.exported(Side::Server) {
+            collect_from_type(&f.canonical_type(), &mut used);
         }
     }
     used

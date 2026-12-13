@@ -422,6 +422,38 @@
     </div>
   </div>
 
+  <div class="modal" id="dual-type-selector" hidden>
+    <div class="modal-box dts-box">
+      <div class="modal-title">双端异构类型</div>
+      <div class="dts-grid">
+        <section class="dts-side" data-dts-side="client">
+          <div class="dts-head">
+            <span>客户端类型</span>
+            <label class="dts-off"><input type="checkbox" data-dts-off="client" /> 不导出</label>
+          </div>
+          <div class="dts-current" data-dts-current="client">—</div>
+          <button class="btn" type="button" data-dts-pick="client">选择类型…</button>
+        </section>
+        <section class="dts-side" data-dts-side="server">
+          <div class="dts-head">
+            <span>服务端类型</span>
+            <label class="dts-off"><input type="checkbox" data-dts-off="server" /> 不导出</label>
+          </div>
+          <div class="dts-current" data-dts-current="server">—</div>
+          <button class="btn" type="button" data-dts-pick="server">选择类型…</button>
+        </section>
+      </div>
+      <div class="dts-hint">左右分别选择；某一侧不导出时勾选该侧「不导出」。</div>
+      <div class="dts-result"><span>类型单元格：</span><code id="dts-result">—</code></div>
+      <div class="ts-foot">
+        <span class="ts-current" id="dts-error"></span>
+        <span class="spacer"></span>
+        <button class="btn primary" id="dts-ok">确定</button>
+        <button class="btn" id="dts-cancel">取消</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal" id="schema-dialog" hidden>
     <div class="modal-box schema-box">
       <div class="modal-title" id="schema-title">导出 Schema</div>

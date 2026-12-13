@@ -732,7 +732,7 @@ pub type ColumnSpec = (String, Option<ValueClass>);
 pub fn table_column_specs(table: &Table) -> Vec<ColumnSpec> {
     table.schema.fields.iter()
         .filter(|f| !f.is_aux())
-        .map(|f| (f.name.clone(), value_class_of_type(&f.tbl_type)))
+        .map(|f| (f.name.clone(), value_class_of_type(&f.canonical_type())))
         .collect()
 }
 
@@ -1070,37 +1070,16 @@ pub fn col_letter(idx: usize) -> String {
     result
 }
 
-pub fn validate_table_cell(table: &Table, row: usize, col: usize, sep: &SeparatorsSection) -> Option<ValidationError> {
-    validate_table_cell_with_refs(table, row, col, sep, None)
-}
-
-pub fn validate_table_cell_with_refs(
-    table: &Table,
-    row: usize,
-    col: usize,
-    sep: &SeparatorsSection,
-    refs: Option<&RefIndex>,
-) -> Option<ValidationError> {
-    validate_table_cell_with_refs_and_structs(table, row, col, sep, refs, None)
-}
-
-pub fn validate_table_cell_with_refs_and_structs(
-    table: &Table,
-    row: usize,
-    col: usize,
+fn validate_cell_against_type(
+    value: &str,
+    type_str: &str,
     sep: &SeparatorsSection,
     refs: Option<&RefIndex>,
     structs: Option<&StructIndex>,
+    row: usize,
+    col: usize,
+    field_name: &str,
 ) -> Option<ValidationError> {
-    let fields = &table.schema.fields;
-    if col >= fields.len() { return None; }
-    // 辅助列不参与校验（原始表头 / 类型 / export 都可能不合法）。
-    if fields[col].is_aux() { return None; }
-    let value = table.records.get(row).and_then(|r| r.get(col)).map(|s| s.as_str()).unwrap_or("");
-    if value.is_empty() { return None; }
-    let field_name = fields[col].name.as_str();
-
-    let type_str = &fields[col].tbl_type;
     if let Some(tbl_type) = TblType::parse(type_str) {
         // 普通 @Struct 列：值不是 int，而是 Struct 字段串。
         if tbl_type.paradigm == Paradigm::Ref {
@@ -1149,6 +1128,53 @@ pub fn validate_table_cell_with_refs_and_structs(
         }
     }
     None
+}
+
+pub fn validate_table_cell(table: &Table, row: usize, col: usize, sep: &SeparatorsSection) -> Option<ValidationError> {
+    validate_table_cell_with_refs(table, row, col, sep, None)
+}
+
+pub fn validate_table_cell_with_refs(
+    table: &Table,
+    row: usize,
+    col: usize,
+    sep: &SeparatorsSection,
+    refs: Option<&RefIndex>,
+) -> Option<ValidationError> {
+    validate_table_cell_with_refs_and_structs(table, row, col, sep, refs, None)
+}
+
+pub fn validate_table_cell_with_refs_and_structs(
+    table: &Table,
+    row: usize,
+    col: usize,
+    sep: &SeparatorsSection,
+    refs: Option<&RefIndex>,
+    structs: Option<&StructIndex>,
+) -> Option<ValidationError> {
+    let fields = &table.schema.fields;
+    if col >= fields.len() { return None; }
+    // 辅助列不参与校验（原始表头 / 类型 / export 都可能不合法）。
+    if fields[col].is_aux() { return None; }
+    let value = table.records.get(row).and_then(|r| r.get(col)).map(|s| s.as_str()).unwrap_or("");
+    if value.is_empty() { return None; }
+    let field_name = fields[col].name.as_str();
+
+    if fields[col].is_dual() {
+        let Ok(pair) = fields[col].parse_type_pair() else { return None };
+        for (label, ty) in [("客户端", pair.client), ("服务端", pair.server)] {
+            let Some(ty) = ty else { continue };
+            if let Some(mut err) = validate_cell_against_type(
+                value, &ty, sep, refs, structs, row, col, field_name,
+            ) {
+                err.message = format!("{label}类型 {ty} 校验失败：{}", err.message);
+                return Some(err);
+            }
+        }
+        return None;
+    }
+    let type_str = fields[col].canonical_type();
+    validate_cell_against_type(value, &type_str, sep, refs, structs, row, col, field_name)
 }
 
 pub fn validate_table_row(table: &Table, row: usize, sep: &SeparatorsSection) -> Vec<ValidationError> {
@@ -1583,7 +1609,28 @@ pub fn validate_table_schema_with_refs_and_structs(
                 );
             }
         }
-        if TblType::parse(&field.tbl_type).is_none() {
+        if field.is_dual() {
+            match field.parse_type_pair() {
+                Ok(p) if p.array_used => errors.push(
+                    ValidationError::schema(
+                        ValidationCode::TypeInvalid,
+                        "数组表示（int[] / int[][] / int[][][]）尚未实现".to_string(),
+                        col,
+                        Some(TableHeaderRow::Type),
+                    ).with_field(&field.name)
+                ),
+                Err(e) => errors.push(
+                    ValidationError::schema(
+                        ValidationCode::TypeInvalid,
+                        format!("双端类型不合法：{e}"),
+                        col,
+                        Some(TableHeaderRow::Type),
+                    ).with_field(&field.name)
+                ),
+                Ok(_) => {}
+            }
+        }
+        if TblType::parse(&field.canonical_type()).is_none() {
             errors.push(
                 ValidationError::schema(
                     ValidationCode::TypeInvalid,
@@ -1593,7 +1640,7 @@ pub fn validate_table_schema_with_refs_and_structs(
                 ).with_field(&field.name)
             );
         } else {
-            let t = TblType::parse(&field.tbl_type).expect("already parsed");
+            let t = TblType::parse(&field.canonical_type()).expect("already parsed");
             let struct_refs: Vec<&str> = structs
                 .map(|idx| t.ref_targets().into_iter().filter(|n| idx.contains(n)).collect())
                 .unwrap_or_default();
@@ -1605,14 +1652,14 @@ pub fn validate_table_schema_with_refs_and_structs(
                 if !direct && !list {
                     errors.push(ValidationError::schema(
                         ValidationCode::TypeInvalid,
-                        format!("Struct 列暂只支持 @Struct 或 List<@Struct>：\"{}\"", field.tbl_type),
+                        format!("Struct 列暂只支持 @Struct 或 List<@Struct>：\"{}\"", field.canonical_type()),
                         col, Some(TableHeaderRow::Type),
                     ).with_field(&field.name));
                 } else if let Some(idx) = structs {
                     let _ = idx;
                 }
             } else if let Some(refs) = refs {
-                if let Some((code, msg)) = validate_ref_type(&field.tbl_type, refs) {
+                if let Some((code, msg)) = validate_ref_type(&field.canonical_type(), refs) {
                     errors.push(
                         ValidationError::schema(code, msg, col, Some(TableHeaderRow::Type))
                             .with_field(&field.name)

@@ -433,7 +433,8 @@ pub fn export_all_gdscript(project: &Project) -> Result<super::ExportResult> {
     for group in &project.groups {
         for table in &group.tables {
             if table.deleted { continue; }
-            let gd_src = export_table_gd_structs(table, sep, &structs);
+            let eff = table.effective_for(crate::type_pair::Side::Client);
+            let gd_src = export_table_gd_structs(&eff, sep, &structs);
             let file_path = output_dir.join(format!("{}.gd", &table.name));
             collected.push((file_path, gd_src.clone()));
         }

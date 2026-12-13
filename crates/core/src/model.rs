@@ -920,6 +920,15 @@ pub struct FieldDef {
     pub source_col: Option<u32>,
 }
 
+impl Table {
+    /// 生成某一侧的代码/数据时使用的表副本：`d` 字段替换成该侧类型。
+    pub fn effective_for(&self, side: crate::type_pair::Side) -> Table {
+        let mut t = self.clone();
+        t.schema.fields = t.schema.fields.iter().map(|f| f.effective_for(side)).collect();
+        t
+    }
+}
+
 /// 辅助列（Excel 里的非 tablet 规范列）需要原样保留的原始信息。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuxMeta {
@@ -937,6 +946,75 @@ impl FieldDef {
     /// 展示名：辅助列用原始表头，普通列用字段名。
     pub fn label(&self) -> &str {
         self.aux.as_ref().map(|a| a.label.as_str()).unwrap_or(&self.name)
+    }
+
+    pub fn is_dual(&self) -> bool {
+        self.export == Export::Dual
+    }
+
+    /// 解析 `d` 模式的类型单元格；普通字段返回 canonical = tbl_type。
+    pub fn parse_type_pair(&self) -> anyhow::Result<crate::type_pair::TypePair> {
+        if self.is_dual() {
+            crate::type_pair::parse(&self.tbl_type)
+        } else {
+            Ok(crate::type_pair::TypePair {
+                client: Some(self.tbl_type.clone()),
+                server: Some(self.tbl_type.clone()),
+                canonical: self.tbl_type.clone(),
+                array_used: false,
+            })
+        }
+    }
+
+    /// 数据 / 校验使用的 canonical 类型。
+    pub fn canonical_type(&self) -> String {
+        if self.is_dual() {
+            self.parse_type_pair().map(|p| p.canonical).unwrap_or_else(|_| self.tbl_type.clone())
+        } else {
+            self.tbl_type.clone()
+        }
+    }
+
+    pub fn type_for(&self, side: crate::type_pair::Side) -> Option<String> {
+        if self.is_dual() {
+            let p = self.parse_type_pair().ok()?;
+            match side {
+                crate::type_pair::Side::Client => p.client,
+                crate::type_pair::Side::Server => p.server,
+            }
+        } else {
+            Some(self.tbl_type.clone())
+        }
+    }
+
+    /// 这一侧是否导出。`d` 模式由类型单元格的非空侧决定。
+    pub fn exported(&self, side: crate::type_pair::Side) -> bool {
+        use crate::type_pair::Side;
+        match self.export {
+            Export::ClientServer => true,
+            Export::ClientOnly => side == Side::Client,
+            Export::ServerOnly => side == Side::Server,
+            Export::None => false,
+            Export::Dual => self.type_for(side).is_some(),
+        }
+    }
+
+    /// 给某个运行时生成代码/数据时使用的字段：把 `d` 解析成该侧的具体类型，
+    /// 并把 export 归一成该侧可见的普通值。非 `d` 字段原样返回。
+    pub fn effective_for(&self, side: crate::type_pair::Side) -> FieldDef {
+        let mut f = self.clone();
+        if self.is_dual() {
+            match self.type_for(side) {
+                Some(t) => {
+                    f.tbl_type = t;
+                    f.export = Export::ClientServer;
+                }
+                None => {
+                    f.export = Export::None;
+                }
+            }
+        }
+        f
     }
 }
 
@@ -1160,6 +1238,8 @@ pub enum Export {
     ClientOnly,
     ServerOnly,
     None,
+    /// `d`：类型单元格按 `client::server` 解析，是否导出由非空侧决定。
+    Dual,
 }
 
 impl Export {
@@ -1173,6 +1253,7 @@ impl Export {
             "c" => Some(Self::ClientOnly),
             "s" => Some(Self::ServerOnly),
             "-" => Some(Self::None),
+            "d" => Some(Self::Dual),
             _ => None,
         }
     }
@@ -1187,6 +1268,7 @@ impl Export {
             "客户端" => Self::ClientOnly,
             "服务器" => Self::ServerOnly,
             "不导出" => Self::None,
+            "双端异构" => Self::Dual,
             _ => Self::ClientServer,
         })
     }
@@ -1198,6 +1280,7 @@ impl Export {
             Self::ClientOnly => "客户端",
             Self::ServerOnly => "服务器",
             Self::None => "不导出",
+            Self::Dual => "双端异构",
         }
     }
 
@@ -1213,11 +1296,12 @@ impl Export {
             Self::ClientOnly => "c",
             Self::ServerOnly => "s",
             Self::None => "-",
+            Self::Dual => "d",
         }
     }
 
     pub fn options() -> &'static [Export] {
-        &[Export::ClientServer, Export::ClientOnly, Export::ServerOnly, Export::None]
+        &[Export::ClientServer, Export::ClientOnly, Export::ServerOnly, Export::None, Export::Dual]
     }
 }
 
@@ -1230,17 +1314,18 @@ mod export_parse_tests {
         // 短码：两个入口都认
         for (raw, want) in [
             ("", Export::ClientServer), ("cs", Export::ClientServer), (" cs ", Export::ClientServer),
-            ("c", Export::ClientOnly), ("s", Export::ServerOnly), ("-", Export::None),
+            ("c", Export::ClientOnly), ("s", Export::ServerOnly), ("-", Export::None), ("d", Export::Dual),
         ] {
             assert_eq!(Export::parse_code(raw), Some(want.clone()), "raw={:?}", raw);
             assert_eq!(Export::from_input(raw), want, "raw={:?}", raw);
         }
         // 中文：只有宽松入口认（UI 展示 / Excel 回读）
-        for raw in ["前后端", "客户端", "服务器", "不导出"] {
+        for raw in ["前后端", "客户端", "服务器", "不导出", "双端异构"] {
             assert_eq!(Export::parse_code(raw), None, "严格解析不该接受中文: {}", raw);
         }
         assert_eq!(Export::from_input("前后端"), Export::ClientServer);
         assert_eq!(Export::from_input("不导出"), Export::None);
+        assert_eq!(Export::from_input("双端异构"), Export::Dual);
         // 垃圾值：严格拒绝；宽松兜底成双端（UI 输入框本来就有下拉）
         assert_eq!(Export::parse_code("xyz"), None);
         assert_eq!(Export::from_input("xyz"), Export::ClientServer);

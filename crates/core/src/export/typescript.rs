@@ -584,7 +584,11 @@ pub fn export_all_typescript(project: &Project, side: TypeScriptSide) -> Result<
     for group in &project.groups {
         for table in &group.tables {
             if table.deleted { continue; }
-            let src = export_table_ts_structs(table, side, &structs);
+            let eff = table.effective_for(match side {
+                TypeScriptSide::Client => crate::type_pair::Side::Client,
+                TypeScriptSide::Server => crate::type_pair::Side::Server,
+            });
+            let src = export_table_ts_structs(&eff, side, &structs);
             let file_path = output_dir.join(format!("{}.ts", &table.name));
             collected.push((file_path, src.clone()));
         }

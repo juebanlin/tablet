@@ -5,6 +5,7 @@ pub mod model;
 pub mod config_leaf;
 pub mod export_keys;
 pub mod ui_keys;
+pub mod type_pair;
 pub mod types;
 pub mod date;
 pub mod dep_graph;

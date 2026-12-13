@@ -413,7 +413,8 @@ pub fn export_all_go(project: &Project) -> Result<super::ExportResult> {
         }
         for table in &group.tables {
             if table.deleted { continue; }
-            let content = gen_table_tpl(table, pkg, &group.name, &enum_names, &structs, &json_structs, custom_regions);
+            let eff = table.effective_for(crate::type_pair::Side::Server);
+            let content = gen_table_tpl(&eff, pkg, &group.name, &enum_names, &structs, &json_structs, custom_regions);
             let filename = format!("{}_tpl.go", to_snake_case(&table.name));
             collect(&output_dir, &filename, &content);
         }

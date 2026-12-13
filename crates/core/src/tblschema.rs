@@ -322,6 +322,14 @@ fn validate_section(sec: &SchemaSection, _line_num: usize) -> Result<()> {
         if !names.insert(&f.name) {
             bail!("[{}/{}]: duplicate field '{}'", sec.group, sec.name, f.name);
         }
+        if sec.mode == SchemaMode::Table {
+            if f.export == "d" {
+                crate::type_pair::parse(&f.tbl_type)
+                    .map_err(|e| anyhow::anyhow!("[{}/{}] 字段 {} 的类型 {:?} 不合法：{}", sec.group, sec.name, f.name, f.tbl_type, e))?;
+            } else if f.tbl_type.contains("::") {
+                bail!("[{}/{}] 字段 {} 使用了 `::`，但 export 不是 d", sec.group, sec.name, f.name);
+            }
+        }
     }
     Ok(())
 }

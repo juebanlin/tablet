@@ -118,7 +118,7 @@ pub(crate) fn write_fresh_group(path: &Path, group: &Group) -> Result<()> {
                     .schema
                     .fields
                     .get(c)
-                    .is_some_and(|f| date::is_date_type(&f.tbl_type));
+                    .is_some_and(|f| date::is_date_type(&f.canonical_type()));
                 let row_idx = r as u32 + DATA_START - 1;
                 if is_date {
                     if let Some(serial) = date_serial_of(val) {
@@ -214,7 +214,7 @@ pub fn write_table(ws: &mut Worksheet, table: &Table) -> Result<()> {
     for (r, row) in table.records.iter().enumerate() {
         let row_idx = (r + 4) as u32;
         for (c, cell) in row.iter().enumerate() {
-            let is_date = fields.get(c).is_some_and(|f| date::is_date_type(&f.tbl_type));
+            let is_date = fields.get(c).is_some_and(|f| date::is_date_type(&f.canonical_type()));
             if is_date {
                 if let Some(serial) = date_serial_of(cell) {
                     ws.write_number_with_format(row_idx, c as u16, serial, &date_fmt)?;
@@ -804,6 +804,7 @@ fn parse_table_sheet(
             "客户端" => Some(Export::ClientOnly),
             "服务器" => Some(Export::ServerOnly),
             "不导出" => Some(Export::None),
+            "双端异构" => Some(Export::Dual),
             _ => None,
         }
     };
@@ -860,7 +861,7 @@ fn parse_table_sheet(
         }
     }
 
-    let date_cols: Vec<bool> = fields.iter().map(|f| date::is_date_type(&f.tbl_type)).collect();
+    let date_cols: Vec<bool> = fields.iter().map(|f| date::is_date_type(&f.canonical_type())).collect();
     let mut records: Vec<Vec<String>> = Vec::new();
     for row in rows.iter().skip(4) {
         if is_empty_row(row) {

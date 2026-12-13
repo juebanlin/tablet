@@ -512,13 +512,14 @@ class SheetGrid {
     const current = this.node?.headers?.[hi]?.[ci] || "";
     // 类型走完整的「选择类型」对话框（范式/参数/预览/引用 tab），不是下拉菜单。
     if (kind === "type") {
-      this.openTypeSelector({ kind: "header", hi, ci, current });
+      const dual = this.node?.headers?.[1]?.[ci] === "双端异构";
+      this.openTypeSelector({ kind: "header", hi, ci, current, dual });
       return;
     }
     const popup = document.createElement("div");
     popup.className = "cell-menu";
     if (kind === "export") {
-      const options = ["前后端", "客户端", "服务器", "不导出"];
+      const options = ["前后端", "客户端", "服务器", "双端异构", "不导出"];
       popup.innerHTML = options
         .map(
           (v) =>

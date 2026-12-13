@@ -2194,3 +2194,16 @@ input[type="checkbox"].ps-mod { background: none !important; }
 .se-row .input { width: 100%; }
 .se-actions { display: flex; justify-content: flex-start; margin-top: 8px; }
 .se-del { padding: 4px 8px; }
+
+/* 双端异构类型（export: d） */
+.dts-box { width: min(900px, calc(100vw - 32px)); }
+.dts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 14px 16px 4px; }
+.dts-side { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dts-side.dts-disabled { opacity: .55; }
+.dts-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.dts-off { font-weight: 400; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+.dts-hint { padding: 6px 16px 0; color: var(--muted); font-size: 12px; }
+.dts-current { cursor: pointer; min-height: 34px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.dts-result { padding: 10px 16px; display: flex; gap: 8px; align-items: center; border-top: 1px dashed var(--border); }
+.dts-result code { font-family: ui-monospace, monospace; }
+@media (max-width: 720px) { .dts-grid { grid-template-columns: 1fr; } }

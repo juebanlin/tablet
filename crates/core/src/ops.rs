@@ -1561,7 +1561,7 @@ fn aux_export_valid(raw: &str) -> bool {
     let v = raw.trim();
     v.is_empty()
         || Export::parse_code(v).is_some()
-        || matches!(v, "前后端" | "客户端" | "服务器" | "不导出")
+        || matches!(v, "前后端" | "客户端" | "服务器" | "双端异构" | "不导出")
 }
 
 /// 表头改完后重算这一列的“是否 tablet 规范列”：
@@ -1588,7 +1588,12 @@ fn aux_refresh(table: &mut crate::model::Table, col: usize, export_hint: Option<
             other.eq_ignore_ascii_case(&label)
         }
     });
-    let type_ok = crate::types::TblType::parse(&field.tbl_type).is_some();
+    let type_ok = if field.is_dual() {
+        field.parse_type_pair().is_ok()
+            && crate::types::TblType::parse(&field.canonical_type()).is_some()
+    } else {
+        crate::types::TblType::parse(&field.tbl_type).is_some()
+    };
     let export_ok = aux_export_valid(&raw_export);
     let valid = label_ok && !dup && type_ok && export_ok;
 
@@ -1616,8 +1621,11 @@ fn aux_refresh(table: &mut crate::model::Table, col: usize, export_hint: Option<
 
 /// 表是否依赖 `names` 里任一节点（类型 `@Xxx` 或规则的 `ref_exists`）。/// 表是否依赖 `names` 里任一节点（类型 `@Xxx` 或规则的 `ref_exists`）。
 fn table_depends_on(t: &Table, names: &std::collections::HashSet<String>) -> bool {
-    t.schema.fields.iter().any(|f| type_refs_any(&f.tbl_type, names))
-        || t.rules.iter().any(|r| rule_refs_any(r, names))
+    t.schema.fields.iter().any(|f| {
+        type_refs_any(&f.canonical_type(), names)
+            || f.type_for(crate::type_pair::Side::Client).is_some_and(|ty| type_refs_any(&ty, names))
+            || f.type_for(crate::type_pair::Side::Server).is_some_and(|ty| type_refs_any(&ty, names))
+    }) || t.rules.iter().any(|r| rule_refs_any(r, names))
 }
 
 /// 常量是否依赖 `names` 里任一节点（条目类型 `@Xxx`）。
@@ -3190,7 +3198,36 @@ impl ProjectEngine {
                             0 => field.desc = val.clone(),
                             1 => {
                                 export_hint = Some(val.clone());
-                                field.export = Export::from_input(&val);
+                                let old_export = field.export.clone();
+                                let new_export = Export::from_input(&val);
+                                if new_export == Export::Dual && !field.tbl_type.contains("::") {
+                                    // 按切换前的导出侧生成显式双端类型：
+                                    // cs -> XX::XX / c -> XX:: / s -> ::XX / - -> ::
+                                    let ty = field.tbl_type.trim().to_string();
+                                    field.tbl_type = match old_export {
+                                        Export::ClientServer if !ty.is_empty() => format!("{ty}::{ty}"),
+                                        Export::ClientOnly if !ty.is_empty() => format!("{ty}::"),
+                                        Export::ServerOnly if !ty.is_empty() => format!("::{ty}"),
+                                        Export::None => "::".to_string(),
+                                        _ => field.tbl_type.clone(),
+                                    };
+                                }
+                                if new_export != Export::Dual && field.tbl_type.contains("::") {
+                                    // d -> 普通模式：保留目标侧的具体类型，避免留下非法的 `::`。
+                                    let pair = field.parse_type_pair().ok();
+                                    let canonical = field.canonical_type();
+                                    let ty = match new_export {
+                                        Export::ClientOnly => Some(
+                                            pair.as_ref().and_then(|p| p.client.clone()).unwrap_or_else(|| canonical.clone())
+                                        ),
+                                        Export::ServerOnly => Some(
+                                            pair.as_ref().and_then(|p| p.server.clone()).unwrap_or_else(|| canonical.clone())
+                                        ),
+                                        _ => Some(canonical),
+                                    };
+                                    if let Some(ty) = ty { field.tbl_type = ty; }
+                                }
+                                field.export = new_export;
                                 if let Some(meta) = field.aux.as_mut() {
                                     meta.raw_export = val.clone();
                                 }
@@ -3286,7 +3323,14 @@ impl ProjectEngine {
                             return;
                         }
                         // 升级时把不合法的类型 / export 换成默认值，并切回可选控件。
-                        let effective_type = if crate::types::TblType::parse(&ty).is_some() {
+                        // 双端异构的 `client::server` 不是一个 TblType，按 canonical 校验。
+                        let effective_type = if raw_export.trim() == "d"
+                            || raw_export.trim() == "双端异构"
+                        {
+                            crate::type_pair::parse(&ty)
+                                .map(|p| p.canonical)
+                                .unwrap_or_else(|_| "str".to_string())
+                        } else if crate::types::TblType::parse(&ty).is_some() {
                             ty.clone()
                         } else {
                             "str".to_string()
@@ -3300,6 +3344,7 @@ impl ProjectEngine {
                                 "前后端" => Export::ClientServer,
                                 "客户端" => Export::ClientOnly,
                                 "服务器" => Export::ServerOnly,
+                                "双端异构" => Export::Dual,
                                 "不导出" => Export::None,
                                 _ => Export::ClientServer,
                             }

@@ -55,7 +55,7 @@ pub fn export_table_with_structs(
 ) -> Value {
     let fields = &table.schema.fields;
     let export_cols: Vec<(usize, &FieldDef)> = fields.iter().enumerate()
-        .filter(|(_, f)| !f.is_aux() && is_exported(&f.export))
+        .filter(|(_, f)| !f.is_aux() && (f.exported(crate::type_pair::Side::Client) || f.exported(crate::type_pair::Side::Server)))
         .collect();
 
     let rows: Vec<Value> = table.records.iter().map(|record| {
@@ -64,7 +64,7 @@ pub fn export_table_with_structs(
             let raw = record.get(col).map(|s| s.as_str()).unwrap_or("");
             // 数据文件 key 直接用 .tbl 源名（@01.8.1）：全链路可 grep，且与各后端生成代码里的查表 key 一致
             let key = field.name.clone();
-            let tbl_type = TblType::parse(&field.tbl_type);
+            let tbl_type = TblType::parse(&field.canonical_type());
 
             if raw.is_empty() {
                 match strategy {

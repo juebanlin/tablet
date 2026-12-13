@@ -34,6 +34,26 @@ start_at | date | cs | 开始时间
 `2024-01-01 08:00:00`）会被验证拒绝；需要可读时间时由 UI / Excel 负责转换。
 `date` 只能这样独立成列，不能写 `List<date>` / `Tuple2<int,date>` / `Map<str,date>`。
 
+## 双端异构类型（`export: d`）
+
+类型单元格写成 `client::server`，只在 `export: d` 下合法：
+
+```text
+@field content
+  export:d
+  type:txt::int
+```
+
+- 左侧客户端，右侧服务端；空侧表示该侧不导出；不写 `::` 等价于 `client::`（仅客户端）：
+  - `::List<int>`：仅客户端 List<int>
+  - `List<int>::`：仅服务端 List<int>
+  - `::` 或空类型 `""`：两侧都不导出，等价于 `-`（保留 d 模式，避免被降级为私有列）
+- 不做类型之间的硬编码兼容矩阵：两侧类型只需能解析成系统类型，同一单元格分别按两侧类型校验；
+  哪一侧不通过就报单元格错误，只有类型/表头语法本身非法才降级私有列；
+- 允许 `int::txt`、`@Struct::txt`、`List<int>::int[]`；禁止 `int::long`、`@A::@B`；
+- 数据、校验、分隔符仍按 canonical 类型走；代码生成 / BIN 按侧类型走；
+- `int[] / int[][] / int[][][]` 目前只做语法校验，数组 reader 尚未实现，验证会报“数组表示尚未实现”。
+
 ## 复合范式
 
 `P` = 任意基础类型（`txt` / `date` 除外）或 `@Ref`。

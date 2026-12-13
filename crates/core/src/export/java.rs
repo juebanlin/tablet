@@ -496,7 +496,8 @@ pub fn export_all_java(project: &Project) -> Result<super::ExportResult> {
         }
         for table in &group.tables {
             if table.deleted { continue; }
-            let content = gen_table_tpl(table, pkg, &group.name, &enum_names, &structs, lombok, custom_regions);
+            let eff = table.effective_for(crate::type_pair::Side::Server);
+            let content = gen_table_tpl(&eff, pkg, &group.name, &enum_names, &structs, lombok, custom_regions);
             let filename = format!("{}Tpl.java", &table.name);
             collect(&tpl_dir, &filename, &content);
             writeln!(register_lines, "        map.put(\"{}\", {}.tpl.{}Tpl.class);",

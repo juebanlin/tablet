@@ -1361,7 +1361,7 @@ impl Backend {
         let types: Vec<String> = fields.iter().map(|f| one_line(&f.tbl_type)).collect();
         let names: Vec<String> = fields.iter().map(|f| f.label().to_string()).collect();
 
-        let date_cols: Vec<bool> = fields.iter().map(|f| date::is_date_type(&f.tbl_type)).collect();
+        let date_cols: Vec<bool> = fields.iter().map(|f| date::is_date_type(&f.canonical_type())).collect();
         // Struct 列的值不是 int id，不能当引用列打开引用选择器；按原始文本编辑。
         let struct_names: std::collections::HashSet<String> = self
             .engine
@@ -1376,8 +1376,8 @@ impl Backend {
                 "text".to_string() // id 列数据可编辑（输入新行），表头才是只读
             } else if date_cols[i] {
                 "date".to_string()
-            } else if is_ref_type(&f.tbl_type)
-                && ref_target_of(&f.tbl_type).is_none_or(|(t, _)| !struct_names.contains(&t))
+            } else if is_ref_type(&f.canonical_type())
+                && ref_target_of(&f.canonical_type()).is_none_or(|(t, _)| !struct_names.contains(&t))
             {
                 "ref".to_string()
             } else {
@@ -1449,7 +1449,7 @@ impl Backend {
         // 否则会出现 `ID id ...` 两项。
         let display_options = fields
             .iter()
-            .filter(|f| !f.is_aux() && f.name != "id" && matches!(f.tbl_type.trim(), "str" | "int" | "txt"))
+            .filter(|f| !f.is_aux() && f.name != "id" && matches!(f.canonical_type().trim(), "str" | "int" | "txt"))
             .map(|f| f.name.clone())
             .collect();
 
@@ -1462,12 +1462,12 @@ impl Backend {
         let mut ref_list = Vec::with_capacity(fields.len());
         let mut ref_seps = Vec::with_capacity(fields.len());
         for f in fields {
-            match ref_target_of(&f.tbl_type) {
+            match ref_target_of(&f.canonical_type()) {
                 Some((target, multi)) if !f.is_aux() && !struct_names.contains(&target) => {
                     ref_cols.push(Some(target));
                     ref_list.push(multi);
                     ref_seps.push(if multi {
-                        Some(ref_multi_sep(&f.tbl_type, &seps).unwrap_or(";").to_string())
+                        Some(ref_multi_sep(&f.canonical_type(), &seps).unwrap_or(";").to_string())
                     } else {
                         None
                     });
@@ -3005,7 +3005,8 @@ impl Backend {
                     let mut picked = Vec::new();
                     for (i, f) in t.schema.fields.iter().enumerate() {
                         if f.is_aux() || f.name == "id" || matches!(f.export, Export::None) { continue; }
-                        let ty = f.tbl_type.trim();
+                        let ty = f.canonical_type();
+                        let ty = ty.trim();
                         if ty.starts_with('@') || ty.contains('<') { continue; }
                         picked.push(i);
                         if picked.len() >= 2 { break; }

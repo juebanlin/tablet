@@ -105,12 +105,13 @@ impl SchemaField {
             "c" => "客户端",
             "s" => "服务器",
             "-" => "不导出",
+            "d" => "双端异构",
             _ => "前后端",
         }
     }
 
     pub fn is_server_export(&self) -> bool {
-        matches!(self.export.as_str(), "cs" | "" | "s")
+        matches!(self.export.as_str(), "cs" | "" | "s" | "d")
     }
 }
 
