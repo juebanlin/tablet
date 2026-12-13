@@ -197,6 +197,9 @@ pub enum ExportAction {
         /// BIN 列范围：client（默认，cs+c）/ server（cs+s）/ all
         #[arg(long, value_name = "client|server|all", default_value = "client")]
         bin_side: String,
+        /// BIN 压缩等级：compact（默认，体积优先）/ fast（加载与内存优先）
+        #[arg(long, value_name = "compact|fast", default_value = "compact")]
+        bin_level: String,
         /// 仅导出指定组
         #[arg(long)]
         group: Option<String>,

@@ -11,7 +11,7 @@ mod csharp;
 pub(crate) mod sep_meta;
 
 pub use json::export_all_json;
-pub use bin::{export_all_bin, export_all_bin_parts, encode_table, schema_hash_table, tag_of, BinSide, MAGIC as BIN_MAGIC, VERSION as BIN_VERSION};
+pub use bin::{export_all_bin, export_all_bin_parts, encode_table, schema_hash_table, tag_of, BinLevel, BinSide, MAGIC as BIN_MAGIC, VERSION as BIN_VERSION};
 pub use json::export_json_filtered;
 pub use java::export_all_java;
 pub use xml::export_all_xml;
@@ -33,6 +33,8 @@ pub struct DataFilter {
     pub node: Option<String>,
     /// BIN 列范围；JSON/XML 不使用。默认客户端（Unity 常用）。
     pub bin_side: BinSide,
+    /// BIN 压缩等级；默认 compact（分层/字典/截断码）。
+    pub bin_level: BinLevel,
 }
 
 impl DataFilter {

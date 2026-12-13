@@ -23,6 +23,52 @@ namespace {{NAMESPACE}}
     internal sealed class Num1Meta { public int[] Starts; public int PackedStart; }
     internal sealed class Num2Meta { public int[] ShapeStarts; public int[] Starts; public int PackedStart; }
     internal sealed class Int3Meta { public int[] ShapeStarts; public int[] Starts; public int PackedStart; }
+    internal sealed class LayeredPos
+    {
+        public byte Mode;
+        public long Base;
+        public byte Width;
+        public int Start;
+        public int DictCount;
+        public long DictBase;
+        public byte DictWidth;
+        public int DictStart;
+        public byte IdxWidth;
+        public int IdxStart;
+        public int CpStart;
+        public int CodeStart;
+        public int CacheIndex;
+        public int CacheBit;
+        public long First;
+        public long DeltaBase;
+        public byte DeltaWidth;
+        public int DeltaStart;
+        public int DeltaCount;
+        public int Total;
+        public int[] Cells;
+        public int[] Starts;
+        public bool Dense;
+        public long[] Values;
+        public int[] Indexes;
+        public int StartAt(int cell)
+        {
+            if (Dense) return Starts[cell];
+            int idx = Array.BinarySearch(Cells, cell);
+            return idx >= 0 ? Starts[idx] : Starts[~idx];
+        }
+    }
+    internal sealed class LayeredMeta
+    {
+        public int CellCount;
+        public int Dim;
+        public int[] ShapeStart;
+        public int[] ShapeData;
+        public int Gen;
+        public LayeredPos[] Positions;
+        public int[] RowIndexes;
+        public int[] Scratch;
+        public int[] Stamp;
+    }
     internal sealed class MapListMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; }
     internal sealed class MapMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; public int Arity; }
     internal sealed class ListMapMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; }
@@ -67,12 +113,19 @@ namespace {{NAMESPACE}}
         internal Num2Meta Num2;
         internal Int3Meta Int3;
         internal ShapePosMeta ShapePos;
+        internal LayeredMeta Layered;
         internal MapListMeta MapList;
         internal MapMeta Map;
         internal ListMapMeta ListMap;
         internal MapMapMeta MapMap;
         public int[] StrOffsets;
         public int StrBlob;
+        public int FrontPrefixStart;
+        public int FrontSuffixStart;
+        public byte FrontPrefixWidth;
+        public byte FrontSuffixWidth;
+        public bool FrontReady;
+        public int[] FrontOffsets;
         public string[] StrCache;
         public bool Packed;
         public byte BitWidth;
@@ -111,7 +164,13 @@ namespace {{NAMESPACE}}
         public const byte TagI32Rle = 27;
         public const byte TagI64Rle = 28;
         public const byte TagStrPacked = 29;
+        public const byte TagStrFront = 36;
         public const byte TagGlobalRef = 30;
+        public const byte TagLayered = 31;
+        public const byte TagI32RowPacked = 32;
+        public const byte TagI64RowPacked = 33;
+        public const byte TagI32RowRle = 34;
+        public const byte TagI64RowRle = 35;
 
         /// <summary>bundle 的 kind；单节点 payload 是 KIND_TABLE=0。</summary>
         public const int KindBundle = 2;
@@ -298,6 +357,8 @@ namespace {{NAMESPACE}}
             if (c.Tag == TagI32Packed || c.Tag == TagI64Packed) return (int)(c.PackedBase + (long)ReadPacked(c, row));
             if (c.Tag == TagI32Delta || c.Tag == TagI64Delta) return (int)DeltaAt(c, row);
             if (c.Tag == TagI32Rle || c.Tag == TagI64Rle) return (int)RleAt(c, row);
+            if (c.Tag == TagI32RowPacked) return (int)(ReadI64(Data, c.Offset) + (long)ReadPackedBits(Data, c.Offset + 9, row, Data[c.Offset + 8]) + row);
+            if (c.Tag == TagI32RowRle) return (int)(RleAt(c, row) + row);
             return ReadI32(Data, c.Offset + row * 4);
         }
 
@@ -310,6 +371,8 @@ namespace {{NAMESPACE}}
                 return c.PackedBase + (long)ReadPacked(c, row);
             if (c.Tag == TagI64Delta || c.Tag == TagI32Delta) return DeltaAt(c, row);
             if (c.Tag == TagI64Rle || c.Tag == TagI32Rle) return RleAt(c, row);
+            if (c.Tag == TagI64RowPacked) return ReadI64(Data, c.Offset) + (long)ReadPackedBits(Data, c.Offset + 9, row, Data[c.Offset + 8]) + row;
+            if (c.Tag == TagI64RowRle) return RleAt(c, row) + row;
             return ReadI64(Data, c.Offset + row * 8);
         }
 
@@ -378,6 +441,7 @@ namespace {{NAMESPACE}}
 
         List<List<List<T>>> ReadNested3<T>(TblBinColumn c, int row, Func<long, T> conv)
         {
+            if (c.Tag == TagLayered) return ReadLayered3<T>(c, row, conv);
             if (c.Tag == TagInt3ShapePosI32 || c.Tag == TagInt3ShapePosI64)
                 return ReadNested3ShapePos<T>(c, row, conv);
             if (c.Tag != TagInt3I32 && c.Tag != TagInt3I64)
@@ -699,6 +763,481 @@ namespace {{NAMESPACE}}
             return new MapMapMeta { ShapeStarts = shapeStarts, OuterStarts = outerStarts, InnerStarts = innerStarts, ValStarts = valStarts, OuterStart = outerStart, InnerStart = innerStart, ValStart = valStart };
         }
 
+        int[] ReadCountStream(ref int p)
+        {
+            int n = (int)ReadU32(Data, p); p += 4;
+            var vals = new int[n];
+            byte mode = Data[p++];
+            if (mode == 0)
+            {
+                long baseV = ReadI64(Data, p); p += 8;
+                byte w = Data[p++];
+                int bits = p;
+                for (int i = 0; i < n; i++) vals[i] = (int)(baseV + (long)ReadPackedBits(Data, bits, i, w));
+                p += (n * w + 7) / 8;
+            }
+            else
+            {
+                int k = (int)ReadU32(Data, p); p += 4;
+                long baseV = ReadI64(Data, p); p += 8;
+                byte w = Data[p++];
+                int ds = p;
+                p += (k * w + 7) / 8;
+                int cpStart = p;
+                p += ((n + 63) / 64) * 4;
+                int codeStart = p;
+                var tp = TruncShape(k);
+                int bitPos = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if ((i & 63) == 0) bitPos = (int)ReadU32(Data, cpStart + (i >> 6) * 4);
+                    int di = DecodeTrunc(codeStart, ref bitPos, tp.L, tp.Th);
+                    vals[i] = (int)(baseV + (long)ReadPackedBits(Data, ds, di, w));
+                }
+                p = codeStart + (bitPos + 7) / 8;
+            }
+            return vals;
+        }
+
+        (int L, int Th) TruncShape(int k)
+        {
+            if (k <= 1) return (0, 0);
+            int l = 0;
+            while ((1 << (l + 1)) <= k) l++;
+            return (l, (1 << (l + 1)) - k);
+        }
+
+        int TruncStreamBytes(int codeStart, int n, int k)
+        {
+            if (k <= 1) return 0;
+            var tp = TruncShape(k);
+            int bitPos = 0;
+            for (int i = 0; i < n; i++) DecodeTrunc(codeStart, ref bitPos, tp.L, tp.Th);
+            return (bitPos + 7) / 8;
+        }
+
+        int ReadBitAt(int codeStart, int bitPos)
+        {
+            return (Data[codeStart + (bitPos >> 3)] >> (bitPos & 7)) & 1;
+        }
+
+        int DecodeTrunc(int codeStart, ref int bitPos, int L, int Th)
+        {
+            if (L == 0 && Th == 0) return 0;
+            int v = 0;
+            for (int i = 0; i < L; i++) { v = (v << 1) | ReadBitAt(codeStart, bitPos); bitPos++; }
+            if (v >= Th && Th > 0)
+            {
+                v = ((v << 1) | ReadBitAt(codeStart, bitPos)) - Th;
+                bitPos++;
+            }
+            return v;
+        }
+
+        int TruncAt(LayeredPos lp, int index, int k)
+        {
+            if (k <= 1) return 0;
+            var tp = TruncShape(k);
+            int block = index >> 6;
+            int bitPos;
+            int at;
+            if (lp.CacheIndex <= index && index - lp.CacheIndex < 64 && lp.CacheIndex > block * 64)
+            {
+                bitPos = lp.CacheBit;
+                at = lp.CacheIndex;
+            }
+            else
+            {
+                bitPos = (int)ReadU32(Data, lp.CpStart + block * 4);
+                at = block << 6;
+            }
+            while (at < index) { DecodeTrunc(lp.CodeStart, ref bitPos, tp.L, tp.Th); at++; }
+            int v = DecodeTrunc(lp.CodeStart, ref bitPos, tp.L, tp.Th);
+            lp.CacheIndex = index + 1;
+            lp.CacheBit = bitPos;
+            return v;
+        }
+
+        LayeredMeta BuildLayered(TblBinColumn c)
+        {
+            int p = c.Offset;
+            byte flags = Data[p++];
+            int[] rowIndexes = null;
+            if ((flags & 1) != 0)
+            {
+                byte mode = Data[p];
+                if (mode == 0)
+                {
+                    byte width = Data[p + 1];
+                    int start = p + 2;
+                    rowIndexes = new int[RowCount];
+                    for (int i = 0; i < RowCount; i++)
+                        rowIndexes[i] = width == 0 ? 0 : (int)ReadPackedBits(Data, start, i, width);
+                    p = start + (RowCount * width + 7) / 8;
+                }
+                else
+                {
+                    rowIndexes = ExpandRleInt(p + 1, RowCount);
+                    p += 1 + RleSize(p + 1);
+                }
+            }
+            int cellCount = (int)ReadU32(Data, p); p += 4;
+            int dim = Data[p++];
+            var totals = new List<int>();
+            int[] outerCounts = ReadCountStream(ref p);
+            int[] shapeStart = new int[cellCount + 1];
+            int[] shapeData;
+            if (dim == 1)
+            {
+                for (int cell = 0; cell < cellCount; cell++)
+                {
+                    int n = outerCounts[cell];
+                    shapeStart[cell + 1] = shapeStart[cell] + 1;
+                    EnsureTotal(totals, n);
+                    for (int k = 0; k < n; k++) totals[k]++;
+                }
+                shapeData = new int[shapeStart[cellCount]];
+                for (int cell = 0; cell < cellCount; cell++) shapeData[shapeStart[cell]] = outerCounts[cell];
+            }
+            else
+            {
+                int midStreams = Data[p++];
+                var mids = new int[midStreams][];
+                for (int j = 0; j < midStreams; j++) mids[j] = ReadCountStream(ref p);
+                if (dim == 2)
+                {
+                    var rank = new int[midStreams];
+                    for (int cell = 0; cell < cellCount; cell++)
+                    {
+                        int outer = outerCounts[cell];
+                        shapeStart[cell + 1] = shapeStart[cell] + 1 + outer;
+                        for (int j = 0; j < outer; j++)
+                        {
+                            int inner = mids[j][rank[j]++];
+                            EnsureTotal(totals, inner);
+                            for (int k = 0; k < inner; k++) totals[k]++;
+                        }
+                    }
+                    shapeData = new int[shapeStart[cellCount]];
+                    Array.Clear(rank);
+                    for (int cell = 0; cell < cellCount; cell++)
+                    {
+                        int o = shapeStart[cell];
+                        int outer = outerCounts[cell];
+                        shapeData[o++] = outer;
+                        for (int j = 0; j < outer; j++) shapeData[o++] = mids[j][rank[j]++];
+                    }
+                }
+                else
+                {
+                    int leafStreams = Data[p++];
+                    var leafs = new int[leafStreams][];
+                    for (int k = 0; k < leafStreams; k++) leafs[k] = ReadCountStream(ref p);
+                    var rankM = new int[midStreams];
+                    var rankL = new int[leafStreams];
+                    for (int cell = 0; cell < cellCount; cell++)
+                    {
+                        int outer = outerCounts[cell];
+                        int len = 1 + outer;
+                        for (int j = 0; j < outer; j++)
+                        {
+                            int mid = mids[j][rankM[j]++];
+                            len += mid;
+                            for (int k = 0; k < mid; k++)
+                            {
+                                int inner = leafs[k][rankL[k]++];
+                                EnsureTotal(totals, inner);
+                                for (int q = 0; q < inner; q++) totals[q]++;
+                            }
+                        }
+                        shapeStart[cell + 1] = shapeStart[cell] + len;
+                    }
+                    shapeData = new int[shapeStart[cellCount]];
+                    Array.Clear(rankM);
+                    Array.Clear(rankL);
+                    for (int cell = 0; cell < cellCount; cell++)
+                    {
+                        int o = shapeStart[cell];
+                        int outer = outerCounts[cell];
+                        shapeData[o++] = outer;
+                        for (int j = 0; j < outer; j++)
+                        {
+                            int mid = mids[j][rankM[j]++];
+                            shapeData[o++] = mid;
+                            for (int k = 0; k < mid; k++) shapeData[o++] = leafs[k][rankL[k]++];
+                        }
+                    }
+                }
+            }
+            int pos = p;
+            int positionCount = Data[pos++];
+            var positions = new LayeredPos[positionCount];
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                var lp = new LayeredPos { Total = totals[pi] };
+                lp.Mode = Data[pos++];
+                if (lp.Mode == 0)
+                {
+                    lp.Base = ReadI64(Data, pos); pos += 8;
+                    lp.Width = Data[pos++];
+                    lp.Start = pos;
+                    pos += (lp.Total * lp.Width + 7) / 8;
+                }
+                else if (lp.Mode == 1 || lp.Mode == 4)
+                {
+                    lp.DictCount = (int)ReadU32(Data, pos); pos += 4;
+                    lp.DictBase = ReadI64(Data, pos); pos += 8;
+                    lp.DictWidth = Data[pos++];
+                    lp.DictStart = pos;
+                    pos += (lp.DictCount * lp.DictWidth + 7) / 8;
+                    if (lp.Mode == 4)
+                    {
+                        lp.IdxWidth = Data[pos++];
+                        lp.IdxStart = pos;
+                        pos += (lp.Total * lp.IdxWidth + 7) / 8;
+                    }
+                    else
+                    {
+                        lp.CpStart = pos;
+                        pos += ((lp.Total + 63) / 64) * 4;
+                        lp.CodeStart = pos;
+                        pos += TruncStreamBytes(pos, lp.Total, lp.DictCount);
+                    }
+                }
+                else if (lp.Mode == 2)
+                {
+                    lp.First = ReadI64(Data, pos); pos += 8;
+                    lp.DeltaBase = (long)ReadU64(Data, pos); pos += 8;
+                    lp.DeltaWidth = Data[pos++];
+                    lp.DeltaStart = pos;
+                    int n = Math.Max(0, lp.Total - 1);
+                    pos += (n * lp.DeltaWidth + 7) / 8;
+                }
+                else
+                {
+                    lp.First = ReadI64(Data, pos); pos += 8;
+                    lp.DeltaCount = (int)ReadU32(Data, pos); pos += 4;
+                    lp.DeltaBase = (long)ReadU64(Data, pos); pos += 8;
+                    lp.DeltaWidth = Data[pos++];
+                    lp.DeltaStart = pos;
+                    pos += (lp.DeltaCount * lp.DeltaWidth + 7) / 8;
+                    int n = Math.Max(0, lp.Total - 1);
+                    if (lp.Mode == 5)
+                    {
+                        lp.IdxWidth = Data[pos++];
+                        lp.IdxStart = pos;
+                        pos += (n * lp.IdxWidth + 7) / 8;
+                    }
+                    else
+                    {
+                        lp.CpStart = pos;
+                        pos += ((n + 63) / 64) * 4;
+                        lp.CodeStart = pos;
+                        pos += TruncStreamBytes(pos, n, lp.DeltaCount);
+                    }
+                }
+                positions[pi] = lp;
+            }
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                var lp = positions[pi];
+                int n = lp.Total;
+                var cells = new int[n + 1];
+                var starts = new int[n + 1];
+                int cur = 0, cum = 0;
+                for (int cell = 0; cell < cellCount; cell++)
+                {
+                    int cnt = LayeredCountAt(shapeData, shapeStart[cell], dim, pi);
+                    if (cnt > 0)
+                    {
+                        cells[cur] = cell;
+                        starts[cur] = cum;
+                        cum += cnt;
+                        cur++;
+                    }
+                }
+                for (int i = cur; i <= n; i++) { cells[i] = cellCount; starts[i] = cum; }
+                lp.Cells = cells;
+                lp.Starts = starts;
+                lp.Dense = cur == cellCount;
+            }
+            return new LayeredMeta {
+                CellCount = cellCount, Dim = dim, ShapeStart = shapeStart, ShapeData = shapeData, Positions = positions, RowIndexes = rowIndexes,
+                Scratch = new int[positionCount], Stamp = new int[positionCount],
+            };
+        }
+
+        static void EnsureTotal(List<int> totals, int n)
+        {
+            while (totals.Count < n) totals.Add(0);
+        }
+
+        int RleSize(int p)
+        {
+            int run = (int)ReadU32(Data, p);
+            byte vw = Data[p + 12];
+            int vbits = (run * vw + 7) / 8;
+            int lp = p + 13 + vbits;
+            byte lw = Data[lp + 4];
+            int lbits = (run * lw + 7) / 8;
+            return (lp + 5 + lbits) - p;
+        }
+
+        int[] ExpandRleInt(int p, int count)
+        {
+            var vals = ExpandRle(p, count);
+            var ids = new int[vals.Length];
+            for (int i = 0; i < ids.Length; i++) ids[i] = (int)vals[i];
+            return ids;
+        }
+
+        void BuildLayeredIndex(LayeredPos lp, int count, int k)
+        {
+            var idx = new int[count];
+            var tp = TruncShape(k);
+            int bitPos = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if ((i & 63) == 0) bitPos = (int)ReadU32(Data, lp.CpStart + (i >> 6) * 4);
+                idx[i] = DecodeTrunc(lp.CodeStart, ref bitPos, tp.L, tp.Th);
+            }
+            lp.Indexes = idx;
+        }
+
+        long LayeredValue(LayeredPos lp, int index)
+        {
+            if (lp.Mode == 0) return lp.Base + (long)ReadPackedBits(Data, lp.Start, index, lp.Width);
+            if (lp.Mode == 1 || lp.Mode == 4)
+            {
+                if (lp.Mode == 4)
+                {
+                    int fi = lp.IdxWidth == 0 ? 0 : (int)ReadPackedBits(Data, lp.IdxStart, index, lp.IdxWidth);
+                    return lp.DictBase + (long)ReadPackedBits(Data, lp.DictStart, fi, lp.DictWidth);
+                }
+                if (lp.Indexes == null) BuildLayeredIndex(lp, lp.Total, lp.DictCount);
+                return lp.DictBase + (long)ReadPackedBits(Data, lp.DictStart, lp.Indexes[index], lp.DictWidth);
+            }
+            if (lp.Values == null) BuildLayeredValues(lp);
+            return lp.Values[index];
+        }
+
+        void BuildLayeredValues(LayeredPos lp)
+        {
+            var vals = new long[lp.Total];
+            if (lp.Total == 0) { lp.Values = vals; return; }
+            long prev = lp.First;
+            vals[0] = prev;
+            if (lp.Mode == 2)
+            {
+                for (int i = 1; i < lp.Total; i++)
+                {
+                    long z = lp.DeltaBase + (long)ReadPackedBits(Data, lp.DeltaStart, i - 1, lp.DeltaWidth);
+                    ulong uz = (ulong)z;
+                    prev += (long)(uz >> 1) ^ -(long)(uz & 1);
+                    vals[i] = prev;
+                }
+            }
+            else if (lp.Mode == 5)
+            {
+                for (int i = 1; i < lp.Total; i++)
+                {
+                    int di = lp.IdxWidth == 0 ? 0 : (int)ReadPackedBits(Data, lp.IdxStart, i - 1, lp.IdxWidth);
+                    long z = lp.DeltaBase + (long)ReadPackedBits(Data, lp.DeltaStart, di, lp.DeltaWidth);
+                    ulong uz = (ulong)z;
+                    prev += (long)(uz >> 1) ^ -(long)(uz & 1);
+                    vals[i] = prev;
+                }
+            }
+            else
+            {
+                int n = lp.Total - 1;
+                if (lp.Indexes == null) BuildLayeredIndex(lp, n, lp.DeltaCount);
+                for (int i = 1; i < lp.Total; i++)
+                {
+                    long z = lp.DeltaBase + (long)ReadPackedBits(Data, lp.DeltaStart, lp.Indexes[i - 1], lp.DeltaWidth);
+                    ulong uz = (ulong)z;
+                    prev += (long)(uz >> 1) ^ -(long)(uz & 1);
+                    vals[i] = prev;
+                }
+                lp.Indexes = null;
+            }
+            lp.Values = vals;
+        }
+
+        List<T> ReadLayered1<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.Layered == null) c.Layered = BuildLayered(c);
+            var m = c.Layered;
+            int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
+            int n = m.ShapeData[m.ShapeStart[cell]];
+            var outList = new List<T>(n);
+            for (int i = 0; i < n; i++)
+                outList.Add(conv(LayeredValue(m.Positions[i], m.Positions[i].StartAt(cell))));
+            return outList;
+        }
+
+        List<List<T>> ReadLayered2<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.Layered == null) c.Layered = BuildLayered(c);
+            var m = c.Layered;
+            int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
+            int sc = m.ShapeStart[cell];
+            int oc = m.ShapeData[sc];
+            int gen = ++m.Gen;
+            int ci = sc + 1;
+            var outer = new List<List<T>>(oc);
+            for (int o = 0; o < oc; o++)
+            {
+                int mc = m.ShapeData[ci++];
+                var inner = new List<T>(mc);
+                for (int k = 0; k < mc; k++)
+                {
+                    if (m.Stamp[k] != gen)
+                    {
+                        m.Scratch[k] = m.Positions[k].StartAt(cell);
+                        m.Stamp[k] = gen;
+                    }
+                    inner.Add(conv(LayeredValue(m.Positions[k], m.Scratch[k]++)));
+                }
+                outer.Add(inner);
+            }
+            return outer;
+        }
+
+        List<List<List<T>>> ReadLayered3<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.Layered == null) c.Layered = BuildLayered(c);
+            var m = c.Layered;
+            int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
+            int sc = m.ShapeStart[cell];
+            int oc = m.ShapeData[sc];
+            int gen = ++m.Gen;
+            int ci = sc + 1;
+            var outer = new List<List<List<T>>>(oc);
+            for (int o = 0; o < oc; o++)
+            {
+                int mc = m.ShapeData[ci++];
+                var mid = new List<List<T>>(mc);
+                for (int mm = 0; mm < mc; mm++)
+                {
+                    int ic = m.ShapeData[ci++];
+                    var inner = new List<T>(ic);
+                    for (int k = 0; k < ic; k++)
+                    {
+                        if (m.Stamp[k] != gen)
+                        {
+                            m.Scratch[k] = m.Positions[k].StartAt(cell);
+                            m.Stamp[k] = gen;
+                        }
+                        inner.Add(conv(LayeredValue(m.Positions[k], m.Scratch[k]++)));
+                    }
+                    mid.Add(inner);
+                }
+                outer.Add(mid);
+            }
+            return outer;
+        }
+
         static void AddLeaves(int[] shape, int[] totalLeaves)
         {
             int ci = 1;
@@ -711,6 +1250,29 @@ namespace {{NAMESPACE}}
                     for (int k = 0; k < ic && k < totalLeaves.Length; k++) totalLeaves[k]++;
                 }
             }
+        }
+
+        static int LayeredCountAt(int[] data, int s, int dim, int position)
+        {
+            if (dim == 1) return position < data[s] ? 1 : 0;
+            int outer = data[s];
+            if (dim == 2)
+            {
+                int count2 = 0;
+                for (int i = s + 1, e = s + 1 + outer; i < e; i++) if (position < data[i]) count2++;
+                return count2;
+            }
+            int ci = s + 1;
+            int count3 = 0;
+            for (int o = 0; o < outer; o++)
+            {
+                int mc = data[ci++];
+                for (int m = 0; m < mc; m++)
+                {
+                    if (position < data[ci++]) count3++;
+                }
+            }
+            return count3;
         }
 
         static int CountAt(int[] shape, int position)
@@ -742,6 +1304,33 @@ namespace {{NAMESPACE}}
             }
         }
 
+        string FrontDecode(TblBinColumn c, int row)
+        {
+            int baseRow = row - row % 64;
+            string prev = string.Empty;
+            for (int i = baseRow; i <= row; i++)
+            {
+                int pre = (int)ReadPackedBits(Data, c.FrontPrefixStart, i, c.FrontPrefixWidth);
+                int slen = (int)ReadPackedBits(Data, c.FrontSuffixStart, i, c.FrontSuffixWidth);
+                string v;
+                if (pre == 0)
+                {
+                    v = Encoding.UTF8.GetString(Data, c.StrBlob + c.FrontOffsets[i], slen);
+                }
+                else
+                {
+                    var pb = Encoding.UTF8.GetBytes(prev);
+                    var vbytes = new byte[pre + slen];
+                    Buffer.BlockCopy(pb, 0, vbytes, 0, pre);
+                    Buffer.BlockCopy(Data, c.StrBlob + c.FrontOffsets[i], vbytes, pre, slen);
+                    v = Encoding.UTF8.GetString(vbytes);
+                }
+                c.StrCache[i] = v;
+                prev = v;
+            }
+            return prev;
+        }
+
         public string GetString(int col, int row)
         {
             int rr;
@@ -752,6 +1341,67 @@ namespace {{NAMESPACE}}
                 if (c.StrCache == null) c.StrCache = new string[c.Count];
                 var hit = c.StrCache[row];
                 if (hit != null) return hit;
+            }
+            if (c.Tag == TagStrFront)
+            {
+                if (!c.FrontReady)
+                {
+                    int p = c.Offset;
+                    c.FrontPrefixWidth = Data[p++];
+                    c.FrontPrefixStart = p;
+                    p += (c.Count * c.FrontPrefixWidth + 7) / 8;
+                    c.FrontSuffixWidth = Data[p++];
+                    c.FrontSuffixStart = p;
+                    p += (c.Count * c.FrontSuffixWidth + 7) / 8;
+                    c.StrBlob = p;
+                    var offs = new int[c.Count + 1];
+                    for (int i = 0; i < c.Count; i++)
+                        offs[i + 1] = offs[i] + (int)ReadPackedBits(Data, c.FrontSuffixStart, i, c.FrontSuffixWidth);
+                    c.FrontOffsets = offs;
+                    c.FrontReady = true;
+                }
+                if (c.StrCache == null) c.StrCache = new string[c.Count];
+                var hit = c.StrCache[row];
+                if (hit != null) return hit;
+                int baseRow = row - row % 64;
+                int startRow;
+                string prev;
+                if (row > baseRow && c.StrCache[row - 1] != null)
+                {
+                    prev = c.StrCache[row - 1];
+                    startRow = row;
+                }
+                else
+                {
+                    if (baseRow == 0) prev = string.Empty;
+                    else
+                    {
+                        prev = c.StrCache[baseRow - 1];
+                        if (prev == null) prev = FrontDecode(c, baseRow - 1);
+                    }
+                    startRow = baseRow;
+                }
+                for (int i = startRow; i <= row; i++)
+                {
+                    int pre = (int)ReadPackedBits(Data, c.FrontPrefixStart, i, c.FrontPrefixWidth);
+                    int slen = (int)ReadPackedBits(Data, c.FrontSuffixStart, i, c.FrontSuffixWidth);
+                    string v;
+                    if (pre == 0)
+                    {
+                        v = Encoding.UTF8.GetString(Data, c.StrBlob + c.FrontOffsets[i], slen);
+                    }
+                    else
+                    {
+                        var pb = Encoding.UTF8.GetBytes(prev);
+                        var vbytes = new byte[pre + slen];
+                        Buffer.BlockCopy(pb, 0, vbytes, 0, pre);
+                        Buffer.BlockCopy(Data, c.StrBlob + c.FrontOffsets[i], vbytes, pre, slen);
+                        v = Encoding.UTF8.GetString(vbytes);
+                    }
+                    c.StrCache[i] = v;
+                    prev = v;
+                }
+                return c.StrCache[row];
             }
             if (c.Tag == TagStrPacked)
             {
@@ -816,6 +1466,7 @@ namespace {{NAMESPACE}}
             int rr;
             Resolve(col, row, out var c, out rr);
             row = rr;
+            if (c.Tag == TagLayered) return ReadLayered1<T>(c, row, conv);
             if (c.Tag != TagNum1I32 && c.Tag != TagNum1I64)
                 throw new InvalidOperationException("该列不是一维数值列表");
             if (c.Num1 == null) c.Num1 = BuildNum1(c);
@@ -831,6 +1482,7 @@ namespace {{NAMESPACE}}
             int rr;
             Resolve(col, row, out var c, out rr);
             row = rr;
+            if (c.Tag == TagLayered) return ReadLayered2<T>(c, row, conv);
             if (c.Tag != TagNum2I32 && c.Tag != TagNum2I64)
                 throw new InvalidOperationException("该列不是二维数值列表");
             if (c.Num2 == null) c.Num2 = BuildNum2(c);
@@ -1286,7 +1938,7 @@ namespace {{NAMESPACE}}
             if (_length <= 0) _length = data.Length - _start;
             _pos = 4;
             int version = U16();
-            if (version != 4)
+            if (version != 5)
                 throw new InvalidDataException("不支持的二进制版本: " + version);
             Kind = U16();
             int colCount = U16();
@@ -1326,7 +1978,9 @@ namespace {{NAMESPACE}}
                     || c.Tag == TagDedup || c.Tag == TagInt3ShapePosI32 || c.Tag == TagInt3ShapePosI64
                     || c.Tag == TagI32Delta || c.Tag == TagI64Delta
                     || c.Tag == TagI32Rle || c.Tag == TagI64Rle
-                    || c.Tag == TagGlobalRef;
+                    || c.Tag == TagGlobalRef
+                    || c.Tag == TagI32RowPacked || c.Tag == TagI64RowPacked
+                    || c.Tag == TagI32RowRle || c.Tag == TagI64RowRle;
                 if (c.Packed)
                 {
                     c.PackedBase = ReadI64(Data, c.Offset);
@@ -1463,7 +2117,7 @@ namespace {{NAMESPACE}}
                 throw new InvalidDataException("不是 tablet 二进制文件（magic 不匹配）");
             int pos = 4;
             ushort version = TblBinTable.ReadU16(Data, pos); pos += 2;
-            if (version != 4) throw new InvalidDataException("不支持的二进制版本: " + version);
+            if (version != 5) throw new InvalidDataException("不支持的二进制版本: " + version);
             ushort kind = TblBinTable.ReadU16(Data, pos); pos += 2;
             if (kind != TblBinTable.KindBundle)
                 throw new InvalidDataException("不是 bundle（kind=" + kind + "）");

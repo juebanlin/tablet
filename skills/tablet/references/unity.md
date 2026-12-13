@@ -111,7 +111,37 @@ tablet-cli -w <config> --project game export data --bin-split --bin-side client
 ```
 
 - 二进制与 JSON 可同时导出（`export data --json --bin`），产物目录互不覆盖；
-- BIN v4：所有列先做值去重，唯一值再按类型走 bitpack / shape 字典 / 位置流 / delta / RLE；全量 bundle 对跨表相同类型的唯一值做全局池，表列用本地 ID；字符串/浮点/Struct 的唯一值仍走原文本；
+- BIN v5：所有列先做值去重，唯一值再按类型走 bitpack / shape 字典 / 位置流 / delta / RLE / 分层 / 长度字典；全量 bundle 对跨表相同类型的唯一值做全局池，表列用本地 ID；字符串支持前向复用，浮点/Struct 的唯一值仍走原文本；`--bin-level fast` 关闭分层；
+- 每张表生成三种入口，共用同一份数据与 reader：
+
+```csharp
+// 1) 急加载：启动即物化全表（默认）
+HeroTpl.LoadAll(allBytes);
+var row = HeroTpl.Get(1001);
+var all = HeroTpl.All;                 // 已物化的全部行
+
+// 2) 懒加载：只登记表；首次 Get 时才建 key→row 索引，只物化被访问的行
+HeroTpl.LoadLazy(allBytes);            // 或 TryLoadLazy
+var row = HeroTpl.Get(1001);
+bool has = HeroTpl.Contains(1001);
+int count = HeroTpl.Count;
+
+// 3) 扫描：不建行对象；Row 是 struct，属性访问时才解码对应列
+HeroTpl.Scan(allBytes, (in HeroTpl.Row r) => {
+    if (r.Kind == HeroTypeEnum.WARRIOR) { ... }
+});
+HeroTpl.ScanSkills(allBytes, (id, skills) => { ... }); // 每字段一个 Scan<Field>
+HeroTpl.ScanRaw(allBytes, (t, row) => { ... });        // 原始表 + 行号
+```
+
+- 懒加载索引：id 有序时 `int[] + 二分`，无序时退回 `Dictionary`；多次 `LoadLazy` 按顺序合并，
+  后加载同 id 覆盖先加载；`All` 只反映已物化行，`Count` 是去重后行数；
+- `Scan<Field>` 只解码 id + 单列，适合条件匹配 / 聚合；`Scan(Row)` 访问复合字段时仍会为该行分配
+  `List` / `Dictionary`，不访问的列零成本；
+- `LoadAll` 会清空懒加载登记，以急加载结果为准；三种方式不要跨线程并发调用同一表的懒加载状态。
+- 三种方式是 **BIN 专属**；JSON/XML 仍走 `Loader.LoadAll` / `Loader.LoadOne`（XML 由业务解析成行字典后
+  调 `TblRegistry.Tables[key](rows, sep)`）。不为每种格式强造同一套懒加载 API——JSON 的解析成本省不掉；
+- 数据源与加载形态由业务层显式选择：大表 BIN + `LoadLazy`，小表 JSON 急加载；不要做全局格式开关。
 - `.bytes` 放进 `Assets/Resources/...` 会被 Unity 导入为 `TextAsset`；
 - 每张表也可直接 `EquipConfigTpl.LoadAll(allBytes)` / `TryLoadAll("EquipConfig", allBytes)`，从全量聚合包按 key 加载；
 - 生成代码里的入口是 `Loader.LoadAllBin(...)`（`LoadBin` 为别名）：

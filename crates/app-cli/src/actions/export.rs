@@ -136,6 +136,7 @@ pub fn run_export_data(
     bin: bool,
     bin_split: bool,
     bin_side: tablet_core::export::BinSide,
+    bin_level: tablet_core::export::BinLevel,
     group: Option<&str>,
     node: Option<&str>,
 ) -> ExportSummary {
@@ -144,6 +145,7 @@ pub fn run_export_data(
         group: group.map(|s| s.to_string()),
         node: node.map(|s| s.to_string()),
         bin_side,
+        bin_level,
     };
     let bin_any = bin || bin_split;
     let do_json = json || (!json && !xml && !bin_any);
