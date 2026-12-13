@@ -1368,6 +1368,14 @@ tablet-cli util validate-type "Map<int,str>" "1:苹果;2:香蕉"
 # ── Tuple 类型（默认分隔符 ,）──
 tablet-cli util validate-type "Tuple2<int,str>" "1001,亚瑟"
 tablet-cli util validate-type "Tuple3<int,int,str>" "1,2,hello"
+tablet-cli util validate-type "Tuple5<int,int,int,int,int>" "1,2,3,4,5"
+tablet-cli util validate-type "Tuple6<int,int,int,int,int,int>" "1,2,3,4,5,6"
+
+# ── 原生数组（表示与同层 List 一致）──
+tablet-cli util validate-type "int[]" "1;2;3"
+tablet-cli util validate-type "int[][]" "1,2;3,4"
+tablet-cli util validate-type "int[][][]" "1,2:3,4;5,6:7,8"
+tablet-cli util validate-type "@Hero[]" "1;2"
 
 # ── 复合类型 ──
 tablet-cli util validate-type "List<Tuple2<int,str>>" "1,a;2,b;3,c"

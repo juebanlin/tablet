@@ -112,6 +112,9 @@ tablet-cli -w <config> --project game export data --bin-split --bin-side client
 
 - 二进制与 JSON 可同时导出（`export data --json --bin`），产物目录互不覆盖；
 - BIN v5：所有列先做值去重，唯一值再按类型走 bitpack / shape 字典 / 位置流 / delta / RLE / 分层 / 长度字典；全量 bundle 对跨表相同类型的唯一值做全局池，表列用本地 ID；字符串支持前向复用，浮点/Struct 的唯一值仍走原文本；`--bin-level fast` 关闭分层；
+- 数组列 `T[] / T[][] / T[][][]` 与同层 `List` 共用 BIN 编码与 tag，不增加版本；
+  生成的 `Row` / `Scan<Field>` 直接给原生数组（`int[]` / `int[][]` / `int[][][]`），
+  reader 内部用 `GetArray / GetArray2 / GetArray3` 按 shape 精确分配，不再经过 `List.ToArray()`；
 - 每张表生成三种入口，共用同一份数据与 reader：
 
 ```csharp

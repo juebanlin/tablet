@@ -225,6 +225,8 @@ tablet-cli util parse-schema <f.tblschema>
 tablet-cli util merge-schema a.tblschema b.tblschema
 tablet-cli util validate-tbl <f.tbl> [--schema s | --config c | --sep KEY=VAL ...]
 tablet-cli util validate-type "List<int>" "1;2;3" [--sep List="|"]
+tablet-cli util validate-type "int[][]" "1,2;3,4"
+tablet-cli util validate-type "Tuple5<int,int,int,int,int>" "1,2,3,4,5"
 tablet-cli util tbl-to-xlsx <f.tbl> -o <f.xlsx>
 tablet-cli util xlsx-to-tbl <f.xlsx> --schema <s.tblschema> -o <dir>
 tablet-cli util scaffold <s.tblschema> -o <dir>
