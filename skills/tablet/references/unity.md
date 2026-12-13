@@ -119,23 +119,29 @@ tablet-cli -w <config> --project game export data --bin-split --bin-side client
 
 ```csharp
 // 1) 急加载：启动即物化全表（默认）
-HeroTpl.LoadAll(allBytes);
-var row = HeroTpl.Get(1001);
-var all = HeroTpl.All;                 // 已物化的全部行
+HeroTpl.Tbl_LoadAll(allBytes);
+var row = HeroTpl.Tbl_Get(1001);
+var all = HeroTpl.Tbl_All;             // 已物化的全部行
 
 // 2) 懒加载：只登记表；首次 Get 时才建 key→row 索引，只物化被访问的行
-HeroTpl.LoadLazy(allBytes);            // 或 TryLoadLazy
-var row = HeroTpl.Get(1001);
-bool has = HeroTpl.Contains(1001);
-int count = HeroTpl.Count;
+HeroTpl.Tbl_LoadLazy(allBytes);        // 或 Tbl_TryLoadLazy
+var row = HeroTpl.Tbl_Get(1001);
+bool has = HeroTpl.Tbl_Contains(1001);
+int count = HeroTpl.Tbl_Count;
 
 // 3) 扫描：不建行对象；Row 是 struct，属性访问时才解码对应列
-HeroTpl.Scan(allBytes, (in HeroTpl.Row r) => {
+HeroTpl.Tbl_Scan(allBytes, (in HeroTpl.Row r) => {
     if (r.Kind == HeroTypeEnum.WARRIOR) { ... }
 });
-HeroTpl.ScanSkills(allBytes, (id, skills) => { ... }); // 每字段一个 Scan<Field>
-HeroTpl.ScanRaw(allBytes, (t, row) => { ... });        // 原始表 + 行号
+HeroTpl.Tbl_ScanSkills(allBytes, (id, skills) => { ... }); // 每字段一个 Scan<Field>
+HeroTpl.Tbl_ScanRaw(allBytes, (t, row) => { ... });        // 原始表 + 行号
 ```
+
+> 工具成员统一 `Tbl_` 前缀（`Tbl_Get` / `Tbl_Count` / `Tbl_Scan...`）。字段属性名由
+> `xx_xx` → `XxXx` 生成、不可能含下划线，所以这个前缀不会和字段属性撞名；表里有 `count`
+> 字段时字段仍是 `Count`，行数用 `Tbl_Count`。旧名 `Get` / `Count` / `Scan...` 只在没有
+> 同名字段时继续作为兼容别名生成。`Row` / `RowVisitor` 遇到同名字段时自动变为
+> `Tbl_Row` / `Tbl_RowVisitor`；Struct 的 `Parse` 系列同理。
 
 - 懒加载索引：id 有序时 `int[] + 二分`，无序时退回 `Dictionary`；多次 `LoadLazy` 按顺序合并，
   后加载同 id 覆盖先加载；`All` 只反映已物化行，`Count` 是去重后行数；
@@ -146,7 +152,7 @@ HeroTpl.ScanRaw(allBytes, (t, row) => { ... });        // 原始表 + 行号
   调 `TblRegistry.Tables[key](rows, sep)`）。不为每种格式强造同一套懒加载 API——JSON 的解析成本省不掉；
 - 数据源与加载形态由业务层显式选择：大表 BIN + `LoadLazy`，小表 JSON 急加载；不要做全局格式开关。
 - `.bytes` 放进 `Assets/Resources/...` 会被 Unity 导入为 `TextAsset`；
-- 每张表也可直接 `EquipConfigTpl.LoadAll(allBytes)` / `TryLoadAll("EquipConfig", allBytes)`，从全量聚合包按 key 加载；
+- 每张表也可直接 `EquipConfigTpl.Tbl_LoadAll(allBytes)` / `Tbl_TryLoadAll("EquipConfig", allBytes)`，从全量聚合包按 key 加载；
 - 生成代码里的入口是 `Loader.LoadAllBin(...)`（`LoadBin` 为别名）：
   整包 / 单文件 / 目录 / 多个来源都可以，多个来源按顺序聚合（同表同 id 后者覆盖，常量后者覆盖）；
 - `TblBin.cs` / `BinExample.cs` 由导出器按 C# runtime 选择读取实现：Unity 默认自动

@@ -976,7 +976,7 @@ namespace {{NAMESPACE}}
                         }
                     }
                     shapeData = new int[shapeStart[cellCount]];
-                    Array.Clear(rank);
+                    Array.Clear(rank, 0, rank.Length);
                     for (int cell = 0; cell < cellCount; cell++)
                     {
                         int o = shapeStart[cell];
@@ -1010,8 +1010,8 @@ namespace {{NAMESPACE}}
                         shapeStart[cell + 1] = shapeStart[cell] + len;
                     }
                     shapeData = new int[shapeStart[cellCount]];
-                    Array.Clear(rankM);
-                    Array.Clear(rankL);
+                    Array.Clear(rankM, 0, rankM.Length);
+                    Array.Clear(rankL, 0, rankL.Length);
                     for (int cell = 0; cell < cellCount; cell++)
                     {
                         int o = shapeStart[cell];
