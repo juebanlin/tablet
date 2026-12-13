@@ -87,7 +87,7 @@ await openHeader("1:1");
 const exportMenu = await evalJs(`([...document.querySelectorAll('.cell-menu .cell-menu-item')].map(e => e.textContent))`);
 check(
   "导出下拉出现",
-  exportMenu.length === 4 && exportMenu.includes("服务器"),
+  exportMenu.length === 5 && exportMenu.includes("服务器") && exportMenu.includes("双端异构"),
   exportMenu,
 );
 await evalJs(`(() => {
@@ -100,6 +100,9 @@ const exportSaved = await evalJs(`__tt.state.snapshot.grid.headers[1][1]`);
 check("导出下拉提交", exportSaved === "服务器", exportSaved);
 
 // 2. 类型选择器对话框：范式 + 参数 + 预览
+// 先复位为 str，避免脚本重复执行时残留上一轮的 Map 类型。
+await evalJs(`__tt.runOp('commit_header', { headerRow: 2, col: 1, value: 'str' }); true`);
+await sleep(300);
 await openHeader("2:1");
 await until(`!document.getElementById('type-selector').hidden`, "类型选择器");
 const ts = await evalJs(`({
@@ -143,6 +146,30 @@ const listPreview = await evalJs(`({
   go: document.getElementById('ts-go').textContent
 })`);
 check("容器参数与预览", listPreview.result === "List<int>" && listPreview.java.includes("List"), listPreview);
+// 原生数组：与 List 同位置展示，预览是原生数组声明。
+await evalJs(`(() => {
+  [...document.querySelectorAll('.ts-paradigm')].find(e => e.textContent === '_[]').click();
+  return true;
+})()`);
+await sleep(250);
+const arrPreview = await evalJs(`({
+  result: document.getElementById('ts-result').textContent,
+  java: document.getElementById('ts-java').textContent,
+  go: document.getElementById('ts-go').textContent
+})`);
+check("数组类型预览", arrPreview.result === "int[]" && arrPreview.java === "int[]" && arrPreview.go === "[]int32", arrPreview);
+await evalJs(`(() => {
+  [...document.querySelectorAll('.ts-paradigm')].find(e => e.textContent === 'List<_>').click();
+  return true;
+})()`);
+await sleep(250);
+await evalJs(`(() => {
+  const s = document.querySelector('[data-tsslot="0"]');
+  s.value = 'int';
+  s.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(250);
 await evalJs(`document.getElementById('ts-ok').click()`);
 await sleep(300);
 check("类型对话框提交", (await evalJs(`__tt.state.snapshot.grid.headers[2][1]`)) === "List<int>");

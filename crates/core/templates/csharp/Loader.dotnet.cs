@@ -139,6 +139,8 @@ namespace {{NAMESPACE}}
             cfg.Tuple2 = Get("tuple2") ?? cfg.Tuple2;
             cfg.Tuple3 = Get("tuple3") ?? cfg.Tuple3;
             cfg.Tuple4 = Get("tuple4") ?? cfg.Tuple4;
+            cfg.Tuple5 = Get("tuple5") ?? cfg.Tuple5;
+            cfg.Tuple6 = Get("tuple6") ?? cfg.Tuple6;
             cfg.MapKv = Get("map_kv") ?? cfg.MapKv;
             cfg.MapEntry = Get("map_entry") ?? cfg.MapEntry;
             cfg.ListTuple2Tuple = Get("list_tuple2_tuple") ?? cfg.ListTuple2Tuple;
@@ -147,6 +149,10 @@ namespace {{NAMESPACE}}
             cfg.ListTuple3List = Get("list_tuple3_list") ?? cfg.ListTuple3List;
             cfg.ListTuple4Tuple = Get("list_tuple4_tuple") ?? cfg.ListTuple4Tuple;
             cfg.ListTuple4List = Get("list_tuple4_list") ?? cfg.ListTuple4List;
+            cfg.ListTuple5Tuple = Get("list_tuple5_tuple") ?? cfg.ListTuple5Tuple;
+            cfg.ListTuple5List = Get("list_tuple5_list") ?? cfg.ListTuple5List;
+            cfg.ListTuple6Tuple = Get("list_tuple6_tuple") ?? cfg.ListTuple6Tuple;
+            cfg.ListTuple6List = Get("list_tuple6_list") ?? cfg.ListTuple6List;
             cfg.MapTuple2Kv = Get("map_tuple2_kv") ?? cfg.MapTuple2Kv;
             cfg.MapTuple2Tuple = Get("map_tuple2_tuple") ?? cfg.MapTuple2Tuple;
             cfg.MapTuple2Entry = Get("map_tuple2_entry") ?? cfg.MapTuple2Entry;
@@ -156,6 +162,12 @@ namespace {{NAMESPACE}}
             cfg.MapTuple4Kv = Get("map_tuple4_kv") ?? cfg.MapTuple4Kv;
             cfg.MapTuple4Tuple = Get("map_tuple4_tuple") ?? cfg.MapTuple4Tuple;
             cfg.MapTuple4Entry = Get("map_tuple4_entry") ?? cfg.MapTuple4Entry;
+            cfg.MapTuple5Kv = Get("map_tuple5_kv") ?? cfg.MapTuple5Kv;
+            cfg.MapTuple5Tuple = Get("map_tuple5_tuple") ?? cfg.MapTuple5Tuple;
+            cfg.MapTuple5Entry = Get("map_tuple5_entry") ?? cfg.MapTuple5Entry;
+            cfg.MapTuple6Kv = Get("map_tuple6_kv") ?? cfg.MapTuple6Kv;
+            cfg.MapTuple6Tuple = Get("map_tuple6_tuple") ?? cfg.MapTuple6Tuple;
+            cfg.MapTuple6Entry = Get("map_tuple6_entry") ?? cfg.MapTuple6Entry;
             cfg.MapListKv = Get("map_list_kv") ?? cfg.MapListKv;
             cfg.MapListItem = Get("map_list_item") ?? cfg.MapListItem;
             cfg.MapListEntry = Get("map_list_entry") ?? cfg.MapListEntry;

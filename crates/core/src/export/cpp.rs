@@ -80,6 +80,14 @@ fn cpp_param_parse_fn(param: &TypeParam) -> &'static str {
     }
 }
 
+fn cpp_type_list(params: &[TypeParam]) -> String {
+    params.iter().map(cpp_param_type).collect::<Vec<_>>().join(", ")
+}
+
+fn cpp_fn_list(params: &[TypeParam]) -> String {
+    params.iter().map(cpp_param_parse_fn).collect::<Vec<_>>().join(", ")
+}
+
 fn cpp_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
     let Some(t) = TblType::parse(tbl_type_str) else { return "std::string".to_string() };
     let p = &t.params;
@@ -88,15 +96,21 @@ fn cpp_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
         Paradigm::Tuple2 => format!("Tuple2<{}, {}>", cpp_param_type(&p[0]), cpp_param_type(&p[1])),
         Paradigm::Tuple3 => format!("Tuple3<{}, {}, {}>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2])),
         Paradigm::Tuple4 => format!("Tuple4<{}, {}, {}, {}>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2]), cpp_param_type(&p[3])),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => format!("Tuple{}<{}>", p.len(), cpp_type_list(p)),
         Paradigm::List => format!("std::vector<{}>", cpp_param_type(&p[0])),
+        Paradigm::Array => format!("std::vector<{}>", cpp_param_type(&p[0])),
+        Paradigm::Array2 => format!("std::vector<std::vector<{}>>", cpp_param_type(&p[0])),
+        Paradigm::Array3 => format!("std::vector<std::vector<std::vector<{}>>>", cpp_param_type(&p[0])),
         Paradigm::Set => format!("std::unordered_set<{}>", cpp_param_type(&p[0])),
         Paradigm::Map => format!("std::unordered_map<{}, {}>", cpp_param_type(&p[0]), cpp_param_type(&p[1])),
         Paradigm::ListTuple2 => format!("std::vector<Tuple2<{}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1])),
         Paradigm::ListTuple3 => format!("std::vector<Tuple3<{}, {}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2])),
         Paradigm::ListTuple4 => format!("std::vector<Tuple4<{}, {}, {}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2]), cpp_param_type(&p[3])),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => format!("std::vector<Tuple{}<{}>>", p.len(), cpp_type_list(p)),
         Paradigm::MapTuple2 => format!("std::unordered_map<{}, Tuple2<{}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2])),
         Paradigm::MapTuple3 => format!("std::unordered_map<{}, Tuple3<{}, {}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2]), cpp_param_type(&p[3])),
         Paradigm::MapTuple4 => format!("std::unordered_map<{}, Tuple4<{}, {}, {}, {}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1]), cpp_param_type(&p[2]), cpp_param_type(&p[3]), cpp_param_type(&p[4])),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => format!("std::unordered_map<{}, Tuple{}<{}>>", cpp_param_type(&p[0]), p.len() - 1, cpp_type_list(&p[1..])),
         Paradigm::MapList => format!("std::unordered_map<{}, std::vector<{}>>", cpp_param_type(&p[0]), cpp_param_type(&p[1])),
         Paradigm::ListList => format!("std::vector<std::vector<{}>>", cpp_param_type(&p[0])),
         Paradigm::ListListList => format!("std::vector<std::vector<std::vector<{}>>>", cpp_param_type(&p[0])),
@@ -145,8 +159,18 @@ fn cpp_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<St
             raw=raw_var, sep=sep,
             fa=cpp_param_parse_fn(&p[0]), fb=cpp_param_parse_fn(&p[1]), fc=cpp_param_parse_fn(&p[2]), fd=cpp_param_parse_fn(&p[3])
         ),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => {
+            let n = p.len();
+            format!("parse_tuple{n}<{types}>({raw}, {sep}.tuple{n}, {fns})",
+                types=cpp_type_list(p), raw=raw_var, sep=sep, fns=cpp_fn_list(p))
+        }
 
         Paradigm::List => format!(
+            "parse_list<{t}>({raw}, {sep}.list, {f})",
+            t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
+        ),
+        // 原生数组在 C++ 里就是 std::vector，解析表达式与 List 家族完全一致。
+        Paradigm::Array => format!(
             "parse_list<{t}>({raw}, {sep}.list, {f})",
             t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
         ),
@@ -179,6 +203,12 @@ fn cpp_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<St
             raw=raw_var, sep=sep,
             fa=cpp_param_parse_fn(&p[0]), fb=cpp_param_parse_fn(&p[1]), fc=cpp_param_parse_fn(&p[2]), fd=cpp_param_parse_fn(&p[3])
         ),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => {
+            let n = p.len();
+            let types = cpp_type_list(p);
+            format!("parse_list<Tuple{n}<{types}>>({raw}, {sep}.list_tuple{n}_list, std::function<Tuple{n}<{types}>(const std::string&)>([&](const std::string& s) {{ return parse_tuple{n}<{types}>(s, {sep}.list_tuple{n}_tuple, {fns}); }}))",
+                raw=raw_var, sep=sep, fns=cpp_fn_list(p))
+        }
 
         Paradigm::MapTuple2 => format!(
             "parse_map<{tk}, Tuple2<{ta}, {tb}>>({raw}, {sep}.map_tuple2_kv, {sep}.map_tuple2_entry, {fk}, std::function<Tuple2<{ta}, {tb}>(const std::string&)>([&](const std::string& s) {{ return parse_tuple2<{ta}, {tb}>(s, {sep}.map_tuple2_tuple, {fa}, {fb}); }}))",
@@ -198,12 +228,27 @@ fn cpp_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<St
             raw=raw_var, sep=sep,
             fk=cpp_param_parse_fn(&p[0]), fa=cpp_param_parse_fn(&p[1]), fb=cpp_param_parse_fn(&p[2]), fc=cpp_param_parse_fn(&p[3]), fd=cpp_param_parse_fn(&p[4])
         ),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => {
+            let n = p.len() - 1;
+            let types = cpp_type_list(&p[1..]);
+            format!("parse_map<{tk}, Tuple{n}<{types}>>({raw}, {sep}.map_tuple{n}_kv, {sep}.map_tuple{n}_entry, {fk}, std::function<Tuple{n}<{types}>(const std::string&)>([&](const std::string& s) {{ return parse_tuple{n}<{types}>(s, {sep}.map_tuple{n}_tuple, {fns}); }}))",
+                tk=cpp_param_type(&p[0]), raw=raw_var, sep=sep,
+                fk=cpp_param_parse_fn(&p[0]), fns=cpp_fn_list(&p[1..]))
+        }
 
         Paradigm::ListList => format!(
             "parse_list<std::vector<{t}>>({raw}, {sep}.list_list_list, std::function<std::vector<{t}>(const std::string&)>([&](const std::string& s) {{ return parse_list<{t}>(s, {sep}.list_list_item, {f}); }}))",
             t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
         ),
+        Paradigm::Array2 => format!(
+            "parse_list<std::vector<{t}>>({raw}, {sep}.list_list_list, std::function<std::vector<{t}>(const std::string&)>([&](const std::string& s) {{ return parse_list<{t}>(s, {sep}.list_list_item, {f}); }}))",
+            t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
+        ),
         Paradigm::ListListList => format!(
+            "parse_list<std::vector<std::vector<{t}>>>({raw}, {sep}.list_list_list_outer, std::function<std::vector<std::vector<{t}>>(const std::string&)>([&](const std::string& s) {{ return parse_list<std::vector<{t}>>(s, {sep}.list_list_list_middle, std::function<std::vector<{t}>(const std::string&)>([&](const std::string& s2) {{ return parse_list<{t}>(s2, {sep}.list_list_list_item, {f}); }})); }}))",
+            t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
+        ),
+        Paradigm::Array3 => format!(
             "parse_list<std::vector<std::vector<{t}>>>({raw}, {sep}.list_list_list_outer, std::function<std::vector<std::vector<{t}>>(const std::string&)>([&](const std::string& s) {{ return parse_list<std::vector<{t}>>(s, {sep}.list_list_list_middle, std::function<std::vector<{t}>(const std::string&)>([&](const std::string& s2) {{ return parse_list<{t}>(s2, {sep}.list_list_list_item, {f}); }})); }}))",
             t=cpp_param_type(&p[0]), raw=raw_var, sep=sep, f=cpp_param_parse_fn(&p[0])
         ),

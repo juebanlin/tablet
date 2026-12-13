@@ -23,6 +23,10 @@ template <typename A, typename B, typename C>
 using Tuple3 = std::tuple<A, B, C>;
 template <typename A, typename B, typename C, typename D>
 using Tuple4 = std::tuple<A, B, C, D>;
+template <typename A, typename B, typename C, typename D, typename E>
+using Tuple5 = std::tuple<A, B, C, D, E>;
+template <typename A, typename B, typename C, typename D, typename E, typename F>
+using Tuple6 = std::tuple<A, B, C, D, E, F>;
 
 struct SepConfig {
     std::string list = ";";
@@ -33,6 +37,8 @@ struct SepConfig {
     std::string tuple2 = ",";
     std::string tuple3 = ",";
     std::string tuple4 = ",";
+    std::string tuple5 = ",";
+    std::string tuple6 = ",";
     std::string map_kv = ":";
     std::string map_entry = ";";
     std::string list_tuple2_tuple = ",";
@@ -41,6 +47,10 @@ struct SepConfig {
     std::string list_tuple3_list = ";";
     std::string list_tuple4_tuple = ",";
     std::string list_tuple4_list = ";";
+    std::string list_tuple5_tuple = ",";
+    std::string list_tuple5_list = ";";
+    std::string list_tuple6_tuple = ",";
+    std::string list_tuple6_list = ";";
     std::string map_tuple2_kv = ":";
     std::string map_tuple2_tuple = ",";
     std::string map_tuple2_entry = ";";
@@ -50,6 +60,12 @@ struct SepConfig {
     std::string map_tuple4_kv = ":";
     std::string map_tuple4_tuple = ",";
     std::string map_tuple4_entry = ";";
+    std::string map_tuple5_kv = ":";
+    std::string map_tuple5_tuple = ",";
+    std::string map_tuple5_entry = ";";
+    std::string map_tuple6_kv = ":";
+    std::string map_tuple6_tuple = ",";
+    std::string map_tuple6_entry = ";";
     std::string map_list_kv = ":";
     std::string map_list_item = ",";
     std::string map_list_entry = ";";
@@ -178,6 +194,31 @@ inline Tuple4<A, B, C, D> parse_tuple4(const std::string& raw, const std::string
     auto parts = tbl_splitn(raw, sep, 4);
     if (parts.size() != 4) return {};
     return std::make_tuple(fa(parts[0]), fb(parts[1]), fc(parts[2]), fd(parts[3]));
+}
+
+template <typename A, typename B, typename C, typename D, typename E>
+inline Tuple5<A, B, C, D, E> parse_tuple5(const std::string& raw, const std::string& sep,
+                                          std::function<A(const std::string&)> fa,
+                                          std::function<B(const std::string&)> fb,
+                                          std::function<C(const std::string&)> fc,
+                                          std::function<D(const std::string&)> fd,
+                                          std::function<E(const std::string&)> fe) {
+    auto parts = tbl_splitn(raw, sep, 5);
+    if (parts.size() != 5) return {};
+    return std::make_tuple(fa(parts[0]), fb(parts[1]), fc(parts[2]), fd(parts[3]), fe(parts[4]));
+}
+
+template <typename A, typename B, typename C, typename D, typename E, typename F>
+inline Tuple6<A, B, C, D, E, F> parse_tuple6(const std::string& raw, const std::string& sep,
+                                             std::function<A(const std::string&)> fa,
+                                             std::function<B(const std::string&)> fb,
+                                             std::function<C(const std::string&)> fc,
+                                             std::function<D(const std::string&)> fd,
+                                             std::function<E(const std::string&)> fe,
+                                             std::function<F(const std::string&)> ff) {
+    auto parts = tbl_splitn(raw, sep, 6);
+    if (parts.size() != 6) return {};
+    return std::make_tuple(fa(parts[0]), fb(parts[1]), fc(parts[2]), fd(parts[3]), fe(parts[4]), ff(parts[5]));
 }
 
 }  // namespace {{NAMESPACE}}

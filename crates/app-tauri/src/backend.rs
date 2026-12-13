@@ -3161,7 +3161,7 @@ impl Backend {
                     .into_iter()
                     .map(|s| TypeSlotInfo { label: s.label.to_string(), is_map_key: s.is_map_key })
                     .collect(),
-                bases: if *para == Paradigm::ListListList {
+                bases: if matches!(*para, Paradigm::ListListList | Paradigm::Array3) {
                     vec!["int", "long", "date", "float", "double", "str", "bool"].into_iter().map(str::to_string).collect()
                 } else {
                     nestable_bases.clone()
@@ -4359,7 +4359,7 @@ fn format_ref_display(
                 lookup(tt.ref_name.as_deref().unwrap_or(""), t)
             }
         }
-        Paradigm::List => join_parts(value.split(&sep.list), &sep.list, |s| {
+        Paradigm::List | Paradigm::Array => join_parts(value.split(&sep.list), &sep.list, |s| {
             p.first().map(|x| ref_part(x, s, lookup)).unwrap_or_else(|| s.to_string())
         }),
         Paradigm::Set => join_parts(value.split(&sep.set), &sep.set, |s| {
@@ -4368,6 +4368,8 @@ fn format_ref_display(
         Paradigm::Tuple2 => fmt_tuple(value, &sep.tuple2, p, lookup),
         Paradigm::Tuple3 => fmt_tuple(value, &sep.tuple3, p, lookup),
         Paradigm::Tuple4 => fmt_tuple(value, &sep.tuple4, p, lookup),
+        Paradigm::Tuple5 => fmt_tuple(value, &sep.tuple5, p, lookup),
+        Paradigm::Tuple6 => fmt_tuple(value, &sep.tuple6, p, lookup),
         Paradigm::Map => fmt_map(value, &sep.map.entry, &sep.map.kv, &p[0], &p[1], lookup),
         Paradigm::ListTuple2 => join_parts(value.split(&sep.list_tuple2.list), &sep.list_tuple2.list, |s| {
             fmt_tuple(s, &sep.list_tuple2.tuple, p, lookup)
@@ -4378,16 +4380,30 @@ fn format_ref_display(
         Paradigm::ListTuple4 => join_parts(value.split(&sep.list_tuple4.list), &sep.list_tuple4.list, |s| {
             fmt_tuple(s, &sep.list_tuple4.tuple, p, lookup)
         }),
+        Paradigm::ListTuple5 => join_parts(value.split(&sep.list_tuple5.list), &sep.list_tuple5.list, |s| {
+            fmt_tuple(s, &sep.list_tuple5.tuple, p, lookup)
+        }),
+        Paradigm::ListTuple6 => join_parts(value.split(&sep.list_tuple6.list), &sep.list_tuple6.list, |s| {
+            fmt_tuple(s, &sep.list_tuple6.tuple, p, lookup)
+        }),
         Paradigm::MapTuple2 => fmt_map_tuple(value, &sep.map_tuple2.entry, &sep.map_tuple2.kv, &sep.map_tuple2.tuple, &p[0], &p[1..3], lookup),
         Paradigm::MapTuple3 => fmt_map_tuple(value, &sep.map_tuple3.entry, &sep.map_tuple3.kv, &sep.map_tuple3.tuple, &p[0], &p[1..4], lookup),
         Paradigm::MapTuple4 => fmt_map_tuple(value, &sep.map_tuple4.entry, &sep.map_tuple4.kv, &sep.map_tuple4.tuple, &p[0], &p[1..5], lookup),
-        Paradigm::ListList => join_parts(value.split(&sep.list_list.list), &sep.list_list.list, |outer| {
+        Paradigm::MapTuple5 => fmt_map_tuple(value, &sep.map_tuple5.entry, &sep.map_tuple5.kv, &sep.map_tuple5.tuple, &p[0], &p[1..6], lookup),
+        Paradigm::MapTuple6 => fmt_map_tuple(value, &sep.map_tuple6.entry, &sep.map_tuple6.kv, &sep.map_tuple6.tuple, &p[0], &p[1..7], lookup),
+        Paradigm::ListList | Paradigm::Array2 => join_parts(value.split(&sep.list_list.list), &sep.list_list.list, |outer| {
             join_parts(outer.split(&sep.list_list.item), &sep.list_list.item, |s| {
                 p.first().map(|x| ref_part(x, s, lookup)).unwrap_or_else(|| s.to_string())
             })
         }),
-        // 三层列表叶子只允许基础标量，没有引用可替换。
-        Paradigm::ListListList => value.to_string(),
+        // 三层列表 / 三层数组：叶子允许 @Ref，逐段翻译。
+        Paradigm::ListListList | Paradigm::Array3 => join_parts(value.split(&sep.list_list_list.list), &sep.list_list_list.list, |block| {
+            join_parts(block.split(&sep.list_list_list.middle), &sep.list_list_list.middle, |row| {
+                join_parts(row.split(&sep.list_list_list.item), &sep.list_list_list.item, |s| {
+                    p.first().map(|x| ref_part(x, s, lookup)).unwrap_or_else(|| s.to_string())
+                })
+            })
+        }),
         Paradigm::ListMap => join_parts(value.split(&sep.list_map.list), &sep.list_map.list, |map| {
             join_parts(map.split(&sep.list_map.entry), &sep.list_map.entry, |entry| {
                 let kv: Vec<&str> = entry.splitn(2, &sep.list_map.kv).collect();

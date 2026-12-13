@@ -961,7 +961,6 @@ impl FieldDef {
                 client: Some(self.tbl_type.clone()),
                 server: Some(self.tbl_type.clone()),
                 canonical: self.tbl_type.clone(),
-                array_used: false,
             })
         }
     }

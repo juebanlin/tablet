@@ -9,6 +9,8 @@ public class SepConfig {
     public String tuple2 = ",";
     public String tuple3 = ",";
     public String tuple4 = ",";
+    public String tuple5 = ",";
+    public String tuple6 = ",";
     public String mapKv = ":";
     public String mapEntry = ";";
     public String listTuple2Tuple = ",";
@@ -17,6 +19,10 @@ public class SepConfig {
     public String listTuple3List = ";";
     public String listTuple4Tuple = ",";
     public String listTuple4List = ";";
+    public String listTuple5Tuple = ",";
+    public String listTuple5List = ";";
+    public String listTuple6Tuple = ",";
+    public String listTuple6List = ";";
     public String mapTuple2Kv = ":";
     public String mapTuple2Tuple = ",";
     public String mapTuple2Entry = ";";
@@ -26,6 +32,12 @@ public class SepConfig {
     public String mapTuple4Kv = ":";
     public String mapTuple4Tuple = ",";
     public String mapTuple4Entry = ";";
+    public String mapTuple5Kv = ":";
+    public String mapTuple5Tuple = ",";
+    public String mapTuple5Entry = ";";
+    public String mapTuple6Kv = ":";
+    public String mapTuple6Tuple = ",";
+    public String mapTuple6Entry = ";";
     public String mapListKv = ":";
     public String mapListItem = ",";
     public String mapListEntry = ";";
@@ -53,6 +65,8 @@ public class SepConfig {
         c.tuple2 = getAny(map, c.tuple2, "tuple2", "sep_tuple2");
         c.tuple3 = getAny(map, c.tuple3, "tuple3", "sep_tuple3");
         c.tuple4 = getAny(map, c.tuple4, "tuple4", "sep_tuple4");
+        c.tuple5 = getAny(map, c.tuple5, "tuple5", "sep_tuple5");
+        c.tuple6 = getAny(map, c.tuple6, "tuple6", "sep_tuple6");
         c.mapKv = getAny(map, c.mapKv, "map_kv", "sep_map_kv");
         c.mapEntry = getAny(map, c.mapEntry, "map_entry", "sep_map_entry");
         c.listTuple2Tuple = getAny(map, c.listTuple2Tuple, "list_tuple2_tuple", "sep_list_tuple2_tuple");
@@ -61,6 +75,10 @@ public class SepConfig {
         c.listTuple3List = getAny(map, c.listTuple3List, "list_tuple3_list", "sep_list_tuple3_list");
         c.listTuple4Tuple = getAny(map, c.listTuple4Tuple, "list_tuple4_tuple", "sep_list_tuple4_tuple");
         c.listTuple4List = getAny(map, c.listTuple4List, "list_tuple4_list", "sep_list_tuple4_list");
+        c.listTuple5Tuple = getAny(map, c.listTuple5Tuple, "list_tuple5_tuple", "sep_list_tuple5_tuple");
+        c.listTuple5List = getAny(map, c.listTuple5List, "list_tuple5_list", "sep_list_tuple5_list");
+        c.listTuple6Tuple = getAny(map, c.listTuple6Tuple, "list_tuple6_tuple", "sep_list_tuple6_tuple");
+        c.listTuple6List = getAny(map, c.listTuple6List, "list_tuple6_list", "sep_list_tuple6_list");
         c.mapTuple2Kv = getAny(map, c.mapTuple2Kv, "map_tuple2_kv", "sep_map_tuple2_kv");
         c.mapTuple2Tuple = getAny(map, c.mapTuple2Tuple, "map_tuple2_tuple", "sep_map_tuple2_tuple");
         c.mapTuple2Entry = getAny(map, c.mapTuple2Entry, "map_tuple2_entry", "sep_map_tuple2_entry");
@@ -70,6 +88,12 @@ public class SepConfig {
         c.mapTuple4Kv = getAny(map, c.mapTuple4Kv, "map_tuple4_kv", "sep_map_tuple4_kv");
         c.mapTuple4Tuple = getAny(map, c.mapTuple4Tuple, "map_tuple4_tuple", "sep_map_tuple4_tuple");
         c.mapTuple4Entry = getAny(map, c.mapTuple4Entry, "map_tuple4_entry", "sep_map_tuple4_entry");
+        c.mapTuple5Kv = getAny(map, c.mapTuple5Kv, "map_tuple5_kv", "sep_map_tuple5_kv");
+        c.mapTuple5Tuple = getAny(map, c.mapTuple5Tuple, "map_tuple5_tuple", "sep_map_tuple5_tuple");
+        c.mapTuple5Entry = getAny(map, c.mapTuple5Entry, "map_tuple5_entry", "sep_map_tuple5_entry");
+        c.mapTuple6Kv = getAny(map, c.mapTuple6Kv, "map_tuple6_kv", "sep_map_tuple6_kv");
+        c.mapTuple6Tuple = getAny(map, c.mapTuple6Tuple, "map_tuple6_tuple", "sep_map_tuple6_tuple");
+        c.mapTuple6Entry = getAny(map, c.mapTuple6Entry, "map_tuple6_entry", "sep_map_tuple6_entry");
         c.mapListKv = getAny(map, c.mapListKv, "map_list_kv", "sep_map_list_kv");
         c.mapListItem = getAny(map, c.mapListItem, "map_list_item", "sep_map_list_item");
         c.mapListEntry = getAny(map, c.mapListEntry, "map_list_entry", "sep_map_list_entry");

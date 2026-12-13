@@ -101,17 +101,19 @@ C#/Unity 需要二进制数据时：`export data --bin`（整项目 `bin/config.
 
 ```
 int long date float double str bool txt
-Tuple2<..> Tuple3<..> Tuple4<..>      List<..>  Set<..>  Map<..,..>
-List<Tuple2<..>>  List<Tuple3<..>>  List<Tuple4<..>>
+Tuple2<..>..Tuple6<..>                List<..>  Set<..>  Map<..,..>
+T[]  T[][]  T[][][]
+List<Tuple2<..>>..List<Tuple6<..>>
 List<List<..>>  List<List<List<..>>>  List<Map<..,..>>  Map<..,Map<..,..>>
-Map<..,Tuple2<..>>  Map<..,Tuple3<..>>  Map<..,Tuple4<..>>  Map<..,List<..>>
+Map<..,Tuple2<..>>..Map<..,Tuple6<..>>  Map<..,List<..>>
 @SomeTable   @SomeEnum
 ```
 
-- `txt` 只能独立成列；`date` 只能独立成列或作为 `List<List<List<..>>>` 的叶子；三层列表叶子还允许 `@Table` / `@Enum` 引用（存 id），但不允许 `@Struct`。其余基础类型可嵌套，`@Ref` 也能出现在参数位。
+- `txt` 只能独立成列；`date` 只能独立成列或作为三层复合的叶子（`List<List<List<..>>>` / `date[][][]`）；三层列表 / 数组叶子还允许 `@Table` / `@Enum` 引用（存 id），但不允许 `@Struct`。其余基础类型可嵌套，`@Ref` 也能出现在参数位。
+- 原生数组 `T[]` / `T[][]` / `T[][][]` 是一等类型（不是 List 别名）：叶子只能是基础标量（含 `str`）或 `@Ref`，最多三层；单元格写法与同层 List 完全一致，客户端生成原生数组。
 - `date` 存 Unix 毫秒时间戳（如 `1704067200000`），生成代码按 `long` / `int64` / `number`。
 - `@Ref` 的目标必须是 table 或 enum，**不能是 constant**；数据里存的是 int id。
-- `List<List<..>>` / `List<Map<..>>` / `Map<..,Map<..>>` 只允许两层；`List<List<List<T>>>` 固定三层，叶子只能是基础标量 / `@Table` / `@Enum`（不允许 `@Struct`）；`Set<Tuple<..>>`、四层以上嵌套都不合法。
+- `List<List<..>>` / `List<Map<..>>` / `Map<..,Map<..>>` 只允许两层；`List<List<List<T>>>` 与 `T[][][]` 固定三层，叶子只能是基础标量 / `@Table` / `@Enum`（不允许 `@Struct`）；`Set<Tuple<..>>`、四层以上嵌套、`txt[]` 都不合法。
 - `str` 不能含 `|` 换行 制表符——需要这些字符就用 `txt`。
 
 ### 值（`.tblschema` 的 preset / `.tbl` 的格子）
@@ -120,8 +122,9 @@ Map<..,Tuple2<..>>  Map<..,Tuple3<..>>  Map<..,Tuple4<..>>  Map<..,List<..>>
 |---|---|---|
 | 基础 | 直接写 | `100` / `1.5` / `true` / `hello` |
 | `date` | Unix 毫秒 | `1704067200000` |
-| Tuple | 逗号 | `5,10` |
+| Tuple | 逗号 | `5,10` / `1,2,3,4,5` |
 | List / Set | 分号 | `1;2;3` |
+| 数组 `T[]` | 与 List 相同 | `1;2;3`（`T[][]` 用 `1,2;3,4`） |
 | Map | `k:v` 之间分号 | `hp:100;mp:50` |
 | List\<Tuple\> | 元组内逗号，元组间分号 | `1,2;3,4` |
 | Map\<K,Tuple\> | `atk:5,10;def:3,8` | |

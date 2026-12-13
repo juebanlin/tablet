@@ -139,6 +139,16 @@ fn cs_param_parse_fn(param: &TypeParam) -> &'static str {
     }
 }
 
+/// 泛型实参列表（Tuple5/6 家族共用）。
+fn cs_type_list(params: &[TypeParam]) -> String {
+    params.iter().map(cs_param_type).collect::<Vec<_>>().join(", ")
+}
+
+/// 解析函数实参列表（Tuple5/6 家族共用）。
+fn cs_parse_fn_list(params: &[TypeParam]) -> String {
+    params.iter().map(cs_param_parse_fn).collect::<Vec<_>>().join(", ")
+}
+
 fn cs_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
     let Some(t) = TblType::parse(tbl_type_str) else { return "string".to_string() };
     let p = &t.params;
@@ -147,15 +157,21 @@ fn cs_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
         Paradigm::Tuple2 => format!("Tuple2<{}, {}>", cs_param_type(&p[0]), cs_param_type(&p[1])),
         Paradigm::Tuple3 => format!("Tuple3<{}, {}, {}>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2])),
         Paradigm::Tuple4 => format!("Tuple4<{}, {}, {}, {}>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2]), cs_param_type(&p[3])),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => format!("Tuple{}<{}>", p.len(), cs_type_list(p)),
         Paradigm::List => format!("List<{}>", cs_param_type(&p[0])),
+        Paradigm::Array => format!("{}[]", cs_param_type(&p[0])),
+        Paradigm::Array2 => format!("{}[][]", cs_param_type(&p[0])),
+        Paradigm::Array3 => format!("{}[][][]", cs_param_type(&p[0])),
         Paradigm::Set => format!("HashSet<{}>", cs_param_type(&p[0])),
         Paradigm::Map => format!("Dictionary<{}, {}>", cs_param_type(&p[0]), cs_param_type(&p[1])),
         Paradigm::ListTuple2 => format!("List<Tuple2<{}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1])),
         Paradigm::ListTuple3 => format!("List<Tuple3<{}, {}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2])),
         Paradigm::ListTuple4 => format!("List<Tuple4<{}, {}, {}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2]), cs_param_type(&p[3])),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => format!("List<Tuple{}<{}>>", p.len(), cs_type_list(p)),
         Paradigm::MapTuple2 => format!("Dictionary<{}, Tuple2<{}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2])),
         Paradigm::MapTuple3 => format!("Dictionary<{}, Tuple3<{}, {}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2]), cs_param_type(&p[3])),
         Paradigm::MapTuple4 => format!("Dictionary<{}, Tuple4<{}, {}, {}, {}>>", cs_param_type(&p[0]), cs_param_type(&p[1]), cs_param_type(&p[2]), cs_param_type(&p[3]), cs_param_type(&p[4])),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => format!("Dictionary<{}, Tuple{}<{}>>", cs_param_type(&p[0]), p.len() - 1, cs_type_list(&p[1..])),
         Paradigm::MapList => format!("Dictionary<{}, List<{}>>", cs_param_type(&p[0]), cs_param_type(&p[1])),
         Paradigm::ListList => format!("List<List<{}>>", cs_param_type(&p[0])),
         Paradigm::ListListList => format!("List<List<List<{}>>>", cs_param_type(&p[0])),
@@ -172,6 +188,15 @@ fn cs_field_type(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
     }
 }
 
+/// 原生数组的零长默认值。jagged 数组的内层类型也要写进 `Array.Empty<T>()`。
+fn cs_array_default(level: usize, leaf: &str) -> String {
+    match level {
+        1 => format!("System.Array.Empty<{leaf}>()"),
+        2 => format!("System.Array.Empty<{leaf}[]>()"),
+        _ => format!("System.Array.Empty<{leaf}[][]>()"),
+    }
+}
+
 fn cs_field_default(tbl_type_str: &str, enum_names: &HashSet<String>) -> String {
     match TblType::parse(tbl_type_str) {
         Some(t) if t.paradigm == Paradigm::Base => match &t.params[0] {
@@ -185,6 +210,15 @@ fn cs_field_default(tbl_type_str: &str, enum_names: &HashSet<String>) -> String 
                 }
             }
             "0".to_string()
+        }
+        // 数组不能落到 `new()`（目标类型推断对 jagged 数组不成立）。
+        Some(t) if matches!(t.paradigm, Paradigm::Array | Paradigm::Array2 | Paradigm::Array3) => {
+            let level = match t.paradigm {
+                Paradigm::Array => 1,
+                Paradigm::Array2 => 2,
+                _ => 3,
+            };
+            cs_array_default(level, &cs_param_type(&t.params[0]))
         }
         Some(_) => "new()".to_string(),
         None => "\"\"".to_string(),
@@ -452,9 +486,29 @@ fn cs_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<Str
             raw=raw_var, sep=sep,
             fa=cs_param_parse_fn(&p[0]), fb=cs_param_parse_fn(&p[1]), fc=cs_param_parse_fn(&p[2]), fd=cs_param_parse_fn(&p[3])
         ),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => {
+            let n = p.len();
+            format!(
+                "TblParse.ParseTuple{n}<{types}>({raw}, {sep}.Tuple{n}, {fns})",
+                types=cs_type_list(p), raw=raw_var, sep=sep, fns=cs_parse_fn_list(p)
+            )
+        }
 
         Paradigm::List => format!(
             "TblParse.ParseList<{t}>({raw}, {sep}.List, {f})",
+            t=cs_param_type(&p[0]), raw=raw_var, sep=sep, f=cs_param_parse_fn(&p[0])
+        ),
+        // 原生数组：直接分配精确数组，客户端拿到 int[] / int[][] / int[][][]。
+        Paradigm::Array => format!(
+            "TblParse.ParseArray<{t}>({raw}, {sep}.List, {f})",
+            t=cs_param_type(&p[0]), raw=raw_var, sep=sep, f=cs_param_parse_fn(&p[0])
+        ),
+        Paradigm::Array2 => format!(
+            "TblParse.ParseArray2<{t}>({raw}, {sep}.ListListList, {sep}.ListListItem, {f})",
+            t=cs_param_type(&p[0]), raw=raw_var, sep=sep, f=cs_param_parse_fn(&p[0])
+        ),
+        Paradigm::Array3 => format!(
+            "TblParse.ParseArray3<{t}>({raw}, {sep}.ListListListOuter, {sep}.ListListListMiddle, {sep}.ListListListItem, {f})",
             t=cs_param_type(&p[0]), raw=raw_var, sep=sep, f=cs_param_parse_fn(&p[0])
         ),
         Paradigm::Set => format!(
@@ -486,6 +540,13 @@ fn cs_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<Str
             raw=raw_var, sep=sep,
             fa=cs_param_parse_fn(&p[0]), fb=cs_param_parse_fn(&p[1]), fc=cs_param_parse_fn(&p[2]), fd=cs_param_parse_fn(&p[3])
         ),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => {
+            let n = p.len();
+            format!(
+                "TblParse.ParseList<Tuple{n}<{types}>>({raw}, {sep}.ListTuple{n}List, s => TblParse.ParseTuple{n}<{types}>(s, {sep}.ListTuple{n}Tuple, {fns}))",
+                types=cs_type_list(p), raw=raw_var, sep=sep, fns=cs_parse_fn_list(p)
+            )
+        }
 
         Paradigm::MapTuple2 => format!(
             "TblParse.ParseMap<{tk}, Tuple2<{ta}, {tb}>>({raw}, {sep}.MapTuple2Kv, {sep}.MapTuple2Entry, {fk}, s => TblParse.ParseTuple2<{ta}, {tb}>(s, {sep}.MapTuple2Tuple, {fa}, {fb}))",
@@ -505,6 +566,15 @@ fn cs_parse_expr(raw_var: &str, t: &TblType, sep: &str, enum_names: &HashSet<Str
             raw=raw_var, sep=sep,
             fk=cs_param_parse_fn(&p[0]), fa=cs_param_parse_fn(&p[1]), fb=cs_param_parse_fn(&p[2]), fc=cs_param_parse_fn(&p[3]), fd=cs_param_parse_fn(&p[4])
         ),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => {
+            let n = p.len() - 1;
+            let val_types = cs_type_list(&p[1..]);
+            let val_fns = cs_parse_fn_list(&p[1..]);
+            format!(
+                "TblParse.ParseMap<{tk}, Tuple{n}<{val_types}>>({raw}, {sep}.MapTuple{n}Kv, {sep}.MapTuple{n}Entry, {fk}, s => TblParse.ParseTuple{n}<{val_types}>(s, {sep}.MapTuple{n}Tuple, {val_fns}))",
+                tk=cs_param_type(&p[0]), raw=raw_var, sep=sep, fk=cs_param_parse_fn(&p[0])
+            )
+        }
 
         Paradigm::ListList => format!(
             "TblParse.ParseList<List<{t}>>({raw}, {sep}.ListListList, s => TblParse.ParseList<{t}>(s, {sep}.ListListItem, {f}))",
@@ -692,6 +762,19 @@ fn gen_bin_field_assign(
                         cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
                 }
             }
+            Paradigm::Array | Paradigm::Array2 | Paradigm::Array3 => {
+                let getter = match t.paradigm {
+                    Paradigm::Array => "GetArray",
+                    Paradigm::Array2 => "GetArray2",
+                    _ => "GetArray3",
+                };
+                if let Some((ty, conv)) = t.params.first().and_then(|p| cs_numeric_bin_checked(p, structs)) {
+                    writeln!(s, "{indent}{target} = t.{getter}<{ty}>({ci}, i, v => {conv});").unwrap();
+                } else {
+                    writeln!(s, "{indent}{{ var raw = t.GetString({ci}, i); if (!string.IsNullOrEmpty(raw)) {target} = {}; }}",
+                        cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
+                }
+            }
             Paradigm::Set => {
                 if let Some((ty, conv)) = t.params.first().and_then(|p| cs_numeric_bin_checked(p, structs)) {
                     writeln!(s, "{indent}{target} = t.GetSet<{ty}>({ci}, i, v => {conv});").unwrap();
@@ -700,7 +783,8 @@ fn gen_bin_field_assign(
                         cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
                 }
             }
-            Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4 => {
+            Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4
+            | Paradigm::Tuple5 | Paradigm::Tuple6 => {
                 let n = t.params.len();
                 if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                     writeln!(s, "{indent}{target} = t.GetTuple{n}<{}>({ci}, i, {});", cs_generic(&types), cs_lambdas(&convs)).unwrap();
@@ -709,7 +793,8 @@ fn gen_bin_field_assign(
                         cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
                 }
             }
-            Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4 => {
+            Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4
+            | Paradigm::ListTuple5 | Paradigm::ListTuple6 => {
                 let n = t.params.len();
                 if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                     writeln!(s, "{indent}{target} = t.GetListTuple{n}<{}>({ci}, i, {});", cs_generic(&types), cs_lambdas(&convs)).unwrap();
@@ -726,7 +811,8 @@ fn gen_bin_field_assign(
                         cs_parse_expr_structs("raw", &t, "t.Sep", enum_names, structs, json_structs)).unwrap();
                 }
             }
-            Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4 => {
+            Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4
+            | Paradigm::MapTuple5 | Paradigm::MapTuple6 => {
                 let n = t.params.len() - 1;
                 if let Some((types, convs)) = cs_numeric_args_checked(&t.params, structs) {
                     writeln!(s, "{indent}{target} = t.GetMapTuple{n}<{}>({ci}, i, {});", cs_generic(&types), cs_lambdas(&convs)).unwrap();
@@ -1436,6 +1522,20 @@ using System;"), "got:
         assert_eq!(cs_field_type("Map<int,str>", &e), "Dictionary<int, string>");
         assert_eq!(cs_field_type("Map<str,List<int>>", &e), "Dictionary<string, List<int>>");
         assert_eq!(cs_field_type("@HeroBase", &e), "int");
+        assert_eq!(cs_field_type("int[]", &e), "int[]");
+        assert_eq!(cs_field_type("int[][]", &e), "int[][]");
+        assert_eq!(cs_field_type("str[]", &e), "string[]");
+        assert_eq!(cs_field_type("Tuple5<int,str,int,int,int>", &e), "Tuple5<int, string, int, int, int>");
+        assert_eq!(cs_field_type("List<Tuple6<int,int,int,int,int,int>>", &e), "List<Tuple6<int, int, int, int, int, int>>");
+    }
+
+    #[test]
+    fn array_defaults_use_array_empty() {
+        let e = no_enums();
+        assert_eq!(cs_field_default("int[]", &e), "System.Array.Empty<int>()");
+        assert_eq!(cs_field_default("int[][]", &e), "System.Array.Empty<int[]>()");
+        assert_eq!(cs_field_default("int[][][]", &e), "System.Array.Empty<int[][]>()");
+        assert_eq!(cs_field_default("str[]", &e), "System.Array.Empty<string>()");
     }
 
     #[test]
@@ -1454,6 +1554,25 @@ using System;"), "got:
         let expr = cs_parse_expr("raw", &t, "sep", &no_enums());
         assert!(expr.contains("TblParse.ParseList<int>"));
         assert!(expr.contains("sep.List"));
+    }
+
+    #[test]
+    fn parse_expr_for_arrays_and_tuples5_6() {
+        let e = no_enums();
+        let t = TblType::parse("int[][]").unwrap();
+        let expr = cs_parse_expr("raw", &t, "sep", &e);
+        assert!(expr.contains("TblParse.ParseArray2<int>"), "{expr}");
+        assert!(expr.contains("sep.ListListList"), "{expr}");
+
+        let t = TblType::parse("Tuple6<int,int,int,int,int,int>").unwrap();
+        let expr = cs_parse_expr("raw", &t, "sep", &e);
+        assert!(expr.contains("TblParse.ParseTuple6<int, int, int, int, int, int>"), "{expr}");
+        assert!(expr.contains("sep.Tuple6"), "{expr}");
+
+        let t = TblType::parse("Map<str,Tuple5<int,int,int,int,int>>").unwrap();
+        let expr = cs_parse_expr("raw", &t, "sep", &e);
+        assert!(expr.contains("MapTuple5Kv"), "{expr}");
+        assert!(expr.contains("ParseTuple5<int, int, int, int, int>"), "{expr}");
     }
 
     #[test]

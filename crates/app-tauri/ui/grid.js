@@ -39,6 +39,8 @@ function typeOptionsHtml(current, refs) {
         "Set<int>", "Set<str>",
         "Map<str,int>", "Map<int,str>", "Map<str,str>",
         "Tuple2<int,int>", "Tuple3<int,int,int>", "Tuple4<int,int,int,int>",
+        "Tuple5<int,int,int,int,int>", "Tuple6<int,int,int,int,int,int>",
+        "int[]", "int[][]", "int[][][]", "str[]",
       ],
     ],
     ["引用", (refs || []).map((r) => "@" + r)],

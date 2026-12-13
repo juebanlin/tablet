@@ -12,6 +12,8 @@ type SepConfig struct {
 	Tuple2 string
 	Tuple3 string
 	Tuple4 string
+	Tuple5 string
+	Tuple6 string
 
 	MapKv    string
 	MapEntry string
@@ -22,6 +24,10 @@ type SepConfig struct {
 	ListTuple3List  string
 	ListTuple4Tuple string
 	ListTuple4List  string
+	ListTuple5Tuple string
+	ListTuple5List  string
+	ListTuple6Tuple string
+	ListTuple6List  string
 
 	MapTuple2Kv    string
 	MapTuple2Tuple string
@@ -32,6 +38,12 @@ type SepConfig struct {
 	MapTuple4Kv    string
 	MapTuple4Tuple string
 	MapTuple4Entry string
+	MapTuple5Kv    string
+	MapTuple5Tuple string
+	MapTuple5Entry string
+	MapTuple6Kv    string
+	MapTuple6Tuple string
+	MapTuple6Entry string
 
 	MapListKv    string
 	MapListItem  string
@@ -63,6 +75,8 @@ func (s *SepConfig) fillDefaults() {
 	defaultStr(&s.Tuple2, ",")
 	defaultStr(&s.Tuple3, ",")
 	defaultStr(&s.Tuple4, ",")
+	defaultStr(&s.Tuple5, ",")
+	defaultStr(&s.Tuple6, ",")
 	defaultStr(&s.MapKv, ":")
 	defaultStr(&s.MapEntry, ";")
 	defaultStr(&s.ListTuple2Tuple, ",")
@@ -71,6 +85,10 @@ func (s *SepConfig) fillDefaults() {
 	defaultStr(&s.ListTuple3List, ";")
 	defaultStr(&s.ListTuple4Tuple, ",")
 	defaultStr(&s.ListTuple4List, ";")
+	defaultStr(&s.ListTuple5Tuple, ",")
+	defaultStr(&s.ListTuple5List, ";")
+	defaultStr(&s.ListTuple6Tuple, ",")
+	defaultStr(&s.ListTuple6List, ";")
 	defaultStr(&s.MapTuple2Kv, ":")
 	defaultStr(&s.MapTuple2Tuple, ",")
 	defaultStr(&s.MapTuple2Entry, ";")
@@ -80,6 +98,12 @@ func (s *SepConfig) fillDefaults() {
 	defaultStr(&s.MapTuple4Kv, ":")
 	defaultStr(&s.MapTuple4Tuple, ",")
 	defaultStr(&s.MapTuple4Entry, ";")
+	defaultStr(&s.MapTuple5Kv, ":")
+	defaultStr(&s.MapTuple5Tuple, ",")
+	defaultStr(&s.MapTuple5Entry, ";")
+	defaultStr(&s.MapTuple6Kv, ":")
+	defaultStr(&s.MapTuple6Tuple, ",")
+	defaultStr(&s.MapTuple6Entry, ";")
 	defaultStr(&s.MapListKv, ":")
 	defaultStr(&s.MapListItem, ",")
 	defaultStr(&s.MapListEntry, ";")
@@ -114,6 +138,8 @@ func sepFromJSONMap(m map[string]string) SepConfig {
 		Tuple2:          m["tuple2"],
 		Tuple3:          m["tuple3"],
 		Tuple4:          m["tuple4"],
+		Tuple5:          m["tuple5"],
+		Tuple6:          m["tuple6"],
 		MapKv:           m["map_kv"],
 		MapEntry:        m["map_entry"],
 		ListTuple2Tuple: m["list_tuple2_tuple"],
@@ -122,6 +148,10 @@ func sepFromJSONMap(m map[string]string) SepConfig {
 		ListTuple3List:  m["list_tuple3_list"],
 		ListTuple4Tuple: m["list_tuple4_tuple"],
 		ListTuple4List:  m["list_tuple4_list"],
+		ListTuple5Tuple: m["list_tuple5_tuple"],
+		ListTuple5List:  m["list_tuple5_list"],
+		ListTuple6Tuple: m["list_tuple6_tuple"],
+		ListTuple6List:  m["list_tuple6_list"],
 		MapTuple2Kv:     m["map_tuple2_kv"],
 		MapTuple2Tuple:  m["map_tuple2_tuple"],
 		MapTuple2Entry:  m["map_tuple2_entry"],
@@ -131,6 +161,12 @@ func sepFromJSONMap(m map[string]string) SepConfig {
 		MapTuple4Kv:     m["map_tuple4_kv"],
 		MapTuple4Tuple:  m["map_tuple4_tuple"],
 		MapTuple4Entry:  m["map_tuple4_entry"],
+		MapTuple5Kv:     m["map_tuple5_kv"],
+		MapTuple5Tuple:  m["map_tuple5_tuple"],
+		MapTuple5Entry:  m["map_tuple5_entry"],
+		MapTuple6Kv:     m["map_tuple6_kv"],
+		MapTuple6Tuple:  m["map_tuple6_tuple"],
+		MapTuple6Entry:  m["map_tuple6_entry"],
 		MapListKv:       m["map_list_kv"],
 		MapListItem:     m["map_list_item"],
 		MapListEntry:    m["map_list_entry"],

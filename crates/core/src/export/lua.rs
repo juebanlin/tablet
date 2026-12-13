@@ -82,6 +82,16 @@ fn lua_param_key(raw: &str, param: &TypeParam) -> String {
     }
 }
 
+fn lua_tuple_literal(raw: &str, params: &[TypeParam], sep: &str) -> String {
+    let parts: Vec<&str> = raw.splitn(params.len(), sep).collect();
+    if parts.len() == params.len() {
+        format!("{{{}}}",
+            parts.iter().zip(params).map(|(v, p)| lua_param(v, p)).collect::<Vec<_>>().join(", "))
+    } else {
+        format!("\"{}\"", lua_escape(raw))
+    }
+}
+
 fn value_to_lua(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> String {
     if raw.is_empty() { return "nil".to_string(); }
 
@@ -112,8 +122,11 @@ fn value_to_lua(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> Strin
                 format!("{{{}, {}, {}, {}}}", lua_param(parts[0], &p[0]), lua_param(parts[1], &p[1]), lua_param(parts[2], &p[2]), lua_param(parts[3], &p[3]))
             } else { format!("\"{}\"", lua_escape(raw)) }
         }
+        Paradigm::Tuple5 => lua_tuple_literal(raw, p, &sep.tuple5),
+        Paradigm::Tuple6 => lua_tuple_literal(raw, p, &sep.tuple6),
 
-        Paradigm::List => {
+        // 原生数组与同层 List 输出相同的 Lua table。
+        Paradigm::List | Paradigm::Array => {
             let items: Vec<String> = raw.split(&*sep.list).map(|v| lua_param(v, &p[0])).collect();
             format!("{{{}}}", items.join(", "))
         }
@@ -160,6 +173,17 @@ fn value_to_lua(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> Strin
             }).collect();
             format!("{{{}}}", items.join(", "))
         }
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => {
+            let (list_sep, tuple_sep) = if tt.paradigm == Paradigm::ListTuple5 {
+                (&sep.list_tuple5.list, &sep.list_tuple5.tuple)
+            } else {
+                (&sep.list_tuple6.list, &sep.list_tuple6.tuple)
+            };
+            let items: Vec<String> = raw.split(&**list_sep)
+                .map(|item| lua_tuple_literal(item, p, tuple_sep))
+                .collect();
+            format!("{{{}}}", items.join(", "))
+        }
 
         Paradigm::MapTuple2 => {
             let entries: Vec<String> = raw.split(&*sep.map_tuple2.entry).map(|entry| {
@@ -203,14 +227,28 @@ fn value_to_lua(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> Strin
             }).collect();
             format!("{{{}}}", entries.join(", "))
         }
-        Paradigm::ListList => {
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => {
+            let (kv_sep, tuple_sep, entry_sep) = if tt.paradigm == Paradigm::MapTuple5 {
+                (&sep.map_tuple5.kv, &sep.map_tuple5.tuple, &sep.map_tuple5.entry)
+            } else {
+                (&sep.map_tuple6.kv, &sep.map_tuple6.tuple, &sep.map_tuple6.entry)
+            };
+            let entries: Vec<String> = raw.split(&**entry_sep).map(|entry| {
+                let kv: Vec<&str> = entry.splitn(2, &**kv_sep).collect();
+                if kv.len() == 2 {
+                    format!("{}={}", lua_param_key(kv[0], &p[0]), lua_tuple_literal(kv[1], &p[1..], tuple_sep))
+                } else { format!("\"{}\"", lua_escape(entry)) }
+            }).collect();
+            format!("{{{}}}", entries.join(", "))
+        }
+        Paradigm::ListList | Paradigm::Array2 => {
             let rows: Vec<String> = raw.split(&*sep.list_list.list).map(|row| {
                 let items: Vec<String> = row.split(&*sep.list_list.item).map(|v| lua_param(v, &p[0])).collect();
                 format!("{{{}}}", items.join(", "))
             }).collect();
             format!("{{{}}}", rows.join(", "))
         }
-        Paradigm::ListListList => {
+        Paradigm::ListListList | Paradigm::Array3 => {
             let blocks: Vec<String> = raw.split(&*sep.list_list_list.list).map(|block| {
                 let rows: Vec<String> = block.split(&*sep.list_list_list.middle).map(|row| {
                     let items: Vec<String> = row.split(&*sep.list_list_list.item).map(|v| lua_param(v, &p[0])).collect();

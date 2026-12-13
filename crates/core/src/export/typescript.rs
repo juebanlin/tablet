@@ -132,6 +132,20 @@ fn ts_param_key(raw: &str, param: &TypeParam) -> String {
     }
 }
 
+fn ts_tuple_type(params: &[TypeParam]) -> String {
+    format!("[{}]", params.iter().map(ts_param_type).collect::<Vec<_>>().join(", "))
+}
+
+fn ts_tuple_value(raw: &str, params: &[TypeParam], sep: &str) -> String {
+    let parts: Vec<&str> = raw.splitn(params.len(), sep).collect();
+    if parts.len() == params.len() {
+        format!("[{}]",
+            parts.iter().zip(params).map(|(v, p)| ts_param(v, p)).collect::<Vec<_>>().join(", "))
+    } else {
+        format!("\"{}\"", ts_escape(raw))
+    }
+}
+
 /// 类型注解（TS interface 字段类型）。Ref 字段在脚本语言全部回退 number。
 fn ts_field_type(tbl_type_str: &str) -> String {
     let tt = match TblType::parse(tbl_type_str) {
@@ -145,17 +159,20 @@ fn ts_field_type(tbl_type_str: &str) -> String {
         Paradigm::Tuple2 => format!("[{}, {}]", ts_param_type(&p[0]), ts_param_type(&p[1])),
         Paradigm::Tuple3 => format!("[{}, {}, {}]", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2])),
         Paradigm::Tuple4 => format!("[{}, {}, {}, {}]", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2]), ts_param_type(&p[3])),
-        Paradigm::List | Paradigm::Set => format!("{}[]", ts_param_type(&p[0])),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => ts_tuple_type(p),
+        Paradigm::List | Paradigm::Set | Paradigm::Array => format!("{}[]", ts_param_type(&p[0])),
         Paradigm::Map => format!("Record<{}, {}>", ts_param_type(&p[0]), ts_param_type(&p[1])),
         Paradigm::ListTuple2 => format!("[{}, {}][]", ts_param_type(&p[0]), ts_param_type(&p[1])),
         Paradigm::ListTuple3 => format!("[{}, {}, {}][]", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2])),
         Paradigm::ListTuple4 => format!("[{}, {}, {}, {}][]", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2]), ts_param_type(&p[3])),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => format!("{}[]", ts_tuple_type(p)),
         Paradigm::MapTuple2 => format!("Record<{}, [{}, {}]>", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2])),
         Paradigm::MapTuple3 => format!("Record<{}, [{}, {}, {}]>", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2]), ts_param_type(&p[3])),
         Paradigm::MapTuple4 => format!("Record<{}, [{}, {}, {}, {}]>", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2]), ts_param_type(&p[3]), ts_param_type(&p[4])),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => format!("Record<{}, {}>", ts_param_type(&p[0]), ts_tuple_type(&p[1..])),
         Paradigm::MapList => format!("Record<{}, {}[]>", ts_param_type(&p[0]), ts_param_type(&p[1])),
-        Paradigm::ListList => format!("{}[][]", ts_param_type(&p[0])),
-        Paradigm::ListListList => format!("{}[][][]", ts_param_type(&p[0])),
+        Paradigm::ListList | Paradigm::Array2 => format!("{}[][]", ts_param_type(&p[0])),
+        Paradigm::ListListList | Paradigm::Array3 => format!("{}[][][]", ts_param_type(&p[0])),
         Paradigm::ListMap => format!("Record<{}, {}>[]", ts_param_type(&p[0]), ts_param_type(&p[1])),
         Paradigm::MapMap => format!("Record<{}, Record<{}, {}>>", ts_param_type(&p[0]), ts_param_type(&p[1]), ts_param_type(&p[2])),
         Paradigm::Ref => "number".to_string(),
@@ -192,7 +209,14 @@ fn value_to_ts(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> String
                 format!("[{}, {}, {}, {}]", ts_param(parts[0], &p[0]), ts_param(parts[1], &p[1]), ts_param(parts[2], &p[2]), ts_param(parts[3], &p[3]))
             } else { format!("\"{}\"", ts_escape(raw)) }
         }
+        Paradigm::Tuple5 => ts_tuple_value(raw, p, &sep.tuple5),
+        Paradigm::Tuple6 => ts_tuple_value(raw, p, &sep.tuple6),
 
+        // 原生数组与同层 List 输出相同的 TS 数组字面量。
+        Paradigm::Array => {
+            let items: Vec<String> = raw.split(&*sep.list).map(|v| ts_param(v, &p[0])).collect();
+            format!("[{}]", items.join(", "))
+        }
         Paradigm::List => {
             let items: Vec<String> = raw.split(&*sep.list).map(|v| ts_param(v, &p[0])).collect();
             format!("[{}]", items.join(", "))
@@ -238,6 +262,17 @@ fn value_to_ts(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> String
             }).collect();
             format!("[{}]", items.join(", "))
         }
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => {
+            let (list_sep, tuple_sep) = if tt.paradigm == Paradigm::ListTuple5 {
+                (&sep.list_tuple5.list, &sep.list_tuple5.tuple)
+            } else {
+                (&sep.list_tuple6.list, &sep.list_tuple6.tuple)
+            };
+            let items: Vec<String> = raw.split(&**list_sep)
+                .map(|item| ts_tuple_value(item, p, tuple_sep))
+                .collect();
+            format!("[{}]", items.join(", "))
+        }
 
         Paradigm::MapTuple2 => {
             let entries: Vec<String> = raw.split(&*sep.map_tuple2.entry).map(|entry| {
@@ -278,14 +313,28 @@ fn value_to_ts(raw: &str, tbl_type_str: &str, sep: &SeparatorsSection) -> String
             }).collect();
             format!("{{ {} }}", entries.join(", "))
         }
-        Paradigm::ListList => {
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => {
+            let (kv_sep, tuple_sep, entry_sep) = if tt.paradigm == Paradigm::MapTuple5 {
+                (&sep.map_tuple5.kv, &sep.map_tuple5.tuple, &sep.map_tuple5.entry)
+            } else {
+                (&sep.map_tuple6.kv, &sep.map_tuple6.tuple, &sep.map_tuple6.entry)
+            };
+            let entries: Vec<String> = raw.split(&**entry_sep).map(|entry| {
+                let kv: Vec<&str> = entry.splitn(2, &**kv_sep).collect();
+                if kv.len() == 2 {
+                    format!("{}: {}", ts_param_key(kv[0], &p[0]), ts_tuple_value(kv[1], &p[1..], tuple_sep))
+                } else { format!("\"{}\"", ts_escape(entry)) }
+            }).collect();
+            format!("{{ {} }}", entries.join(", "))
+        }
+        Paradigm::ListList | Paradigm::Array2 => {
             let rows: Vec<String> = raw.split(&*sep.list_list.list).map(|row| {
                 let items: Vec<String> = row.split(&*sep.list_list.item).map(|v| ts_param(v, &p[0])).collect();
                 format!("[{}]", items.join(", "))
             }).collect();
             format!("[{}]", rows.join(", "))
         }
-        Paradigm::ListListList => {
+        Paradigm::ListListList | Paradigm::Array3 => {
             let blocks: Vec<String> = raw.split(&*sep.list_list_list.list).map(|block| {
                 let rows: Vec<String> = block.split(&*sep.list_list_list.middle).map(|row| {
                     let items: Vec<String> = row.split(&*sep.list_list_list.item).map(|v| ts_param(v, &p[0])).collect();
@@ -482,10 +531,14 @@ fn default_for_field(tbl_type_str: &str) -> String {
         },
         Paradigm::Ref => "0".to_string(),
         Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4
-        | Paradigm::List | Paradigm::Set
+        | Paradigm::Tuple5 | Paradigm::Tuple6
+        | Paradigm::List | Paradigm::Set | Paradigm::Array
         | Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4
-        | Paradigm::ListList | Paradigm::ListListList | Paradigm::ListMap => "[]".to_string(),
-        Paradigm::Map | Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4 | Paradigm::MapList
+        | Paradigm::ListTuple5 | Paradigm::ListTuple6
+        | Paradigm::ListList | Paradigm::ListListList | Paradigm::ListMap
+        | Paradigm::Array2 | Paradigm::Array3 => "[]".to_string(),
+        Paradigm::Map | Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4
+        | Paradigm::MapTuple5 | Paradigm::MapTuple6 | Paradigm::MapList
         | Paradigm::MapMap => "{}".to_string(),
     }
 }

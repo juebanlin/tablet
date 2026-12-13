@@ -312,8 +312,10 @@ xlsx 组里策划新增的列可能不符合 tablet 的字段名 / 类型 / expo
 
 ```
 TblFieldType ::= 范式
-范式         ::= Base | Tuple2..4 | List | Set | Map
-                | ListTuple2..4 | MapTuple2..4 | MapList
+范式         ::= Base | Tuple2..6 | List | Set | Map
+                | ListTuple2..6 | MapTuple2..6 | MapList
+                | ListList | ListListList | ListMap | MapMap
+                | Array(T[]) | Array2(T[][]) | Array3(T[][][])
                 | Ref(@Xxx)
 ```
 
@@ -357,6 +359,9 @@ UI 类型选择器分 [数据类型] / [引用类型] 两个 tab，但只是用�
 | Tuple2\<P,P\> | int[]/Tuple2 类 | [2]P | {p1, p2} |
 | Tuple3\<P,P,P\> | int[]/Tuple3 类 | [3]P | {p1, p2, p3} |
 | Tuple4\<P,P,P,P\> | int[]/Tuple4 类 | [4]P | {p1, p2, p3, p4} |
+| Tuple5\<P,P,P,P,P\> | Tuple5 类 | [5]P | {p1..p5} |
+| Tuple6\<P,P,P,P,P,P\> | Tuple6 类 | [6]P | {p1..p6} |
+| T[] / T[][] / T[][][] | 原生数组 `T[]` | `[]T` | `{...}`（同 List 家族） |
 | List\<P\> | List\<P\> | []P | {v1, v2, ...} |
 | List\<List\<P\>\> | List\<List\<P\>\> | [][]P | {{v1, v2}, {v3, v4}} |
 | List\<Map\<K,V\>\> | List\<Map\<K,V\>\> | []map[K]V | {{k1=v1, k2=v2}, ...} |
@@ -370,7 +375,7 @@ UI 类型选择器分 [数据类型] / [引用类型] 两个 tab，但只是用�
 - Map 的 K 不能是 bool（仅 `int / long / float / double / str`；`date` 也不能作为 key）
 - Map 的 V 支持基础类型、元组、`List<P>`
 
-### 7.3 17 种合法范式（按嵌套层数）
+### 7.3 26 种合法范式（按嵌套层数）
 
 | 层级 | 范式 | 示例值 | 用到的分隔符 |
 |------|------|--------|-------------|
@@ -378,24 +383,42 @@ UI 类型选择器分 [数据类型] / [引用类型] 两个 tab，但只是用�
 | 1 | Tuple2\<P,P\> | `5,10` | tuple |
 | 1 | Tuple3\<P,P,P\> | `1,2,3` | tuple |
 | 1 | Tuple4\<P,P,P,P\> | `1,2,3,4` | tuple |
+| 1 | Tuple5\<P,P,P,P,P\> | `1,2,3,4,5` | tuple |
+| 1 | Tuple6\<P,P,P,P,P,P\> | `1,2,3,4,5,6` | tuple |
+| 1 | T[] | `1;2;3` | list（与 List 共用） |
 | 1 | List\<P\> | `1;2;3` | list |
 | 1 | Set\<P\> | `1;2;3` | set |
 | 1 | Map\<P,P\> | `hp:100;mp:50` | kv + entry |
 | 2 | List\<Tuple2\<P,P\>\> | `1,2;3,4;5,6` | tuple + list |
 | 2 | List\<Tuple3\<P,P,P\>\> | `1,2,3;4,5,6` | tuple + list |
 | 2 | List\<Tuple4\<P,P,P,P\>\> | `1,2,3,4;5,6,7,8` | tuple + list |
+| 2 | List\<Tuple5\<P,P,P,P,P\>\> | `1,2,3,4,5;6,7,8,9,10` | tuple + list |
+| 2 | List\<Tuple6\<P,P,P,P,P,P\>\> | `1,2,3,4,5,6;7,8,9,10,11,12` | tuple + list |
 | 2 | Map\<P,Tuple2\<P,P\>\> | `atk:5,10;def:3,8` | kv + tuple + entry |
 | 2 | Map\<P,Tuple3\<P,P,P\>\> | `hp:1,2,3;mp:4,5,6` | kv + tuple + entry |
 | 2 | Map\<P,Tuple4\<P,P,P,P\>\> | `k:1,2,3,4;j:5,6,7,8` | kv + tuple + entry |
+| 2 | Map\<P,Tuple5\<P,P,P,P,P\>\> | `k:1,2,3,4,5` | kv + tuple + entry |
+| 2 | Map\<P,Tuple6\<P,P,P,P,P,P\>\> | `k:1,2,3,4,5,6` | kv + tuple + entry |
 | 2 | Map\<P,List\<P\>\> | `hp:1,2,3;mp:4,5,6` | kv + item + entry |
 | 2 | List\<List\<P\>\> | `1,2;3,4` | List_List.list + List_List.item |
+| 2 | T[][] | `1,2;3,4` | 同 List_List |
 | 3 | List\<List\<List\<P\>\>\> | `1,2:3,4;5,6:7,8` | List_List_List.list + .middle + .item |
+| 3 | T[][][] | `1,2:3,4;5,6:7,8` | 同 List_List_List |
 | 2 | List\<Map\<K,V\>\> | `atk:10,hp:50;def:5` | List_Map.list + entry + kv |
 | 2 | Map\<K,Map\<K2,V\>\> | `1:gold=100,exp=10;2:gold=200` | Map_Map.kv + entry + inner_kv + inner_entry |
 | — | Ref（@Xxx） | `1001`（id） | — |
 
 同一范式内每个 P 位置可独立选择基础类型（如 `Tuple2<int,str>` `Map<str,List<int>>`）。
-> 注意：`txt` 不能进入任何复合类型；`date` 只额外允许作为三层列表 `List<List<List<date>>>` 的叶子。三层列表叶子可以是基础标量或 `@Table` / `@Enum` 引用（存 id），不允许 Struct 引用。嵌套字符串用 `str`。
+> 注意：`txt` 不能进入任何复合类型；`date` 只额外允许作为三层复合的叶子
+> （`List<List<List<date>>>` / `date[][][]`）。三层列表 / 三层数组的叶子可以是基础标量或
+> `@Table` / `@Enum` 引用（存 id），不允许 Struct 引用。嵌套字符串用 `str`。
+
+数组 `T[]` / `T[][]` / `T[][][]` 是一等类型，不是 List 的别名：
+
+- 最多三层；叶子只能是基础标量（含 `str`）或 `@Ref`，不允许 `txt`、内联容器或 `@Struct` 列；
+- 单元格数据表示与同层 List **完全一致**，分隔符也复用 `List` / `List_List` / `List_List_List`；
+- 客户端生成原生数组（C# `int[]`、Java `int[]`、Go `[]int32`、TS `number[]`），
+  不再多包一层 `List`；C++ 仍用 `std::vector`，Lua / GDScript 用数组字面量。
 
 ### 7.4 分隔符配置
 
@@ -407,7 +430,7 @@ UI 类型选择器分 [数据类型] / [引用类型] 两个 tab，但只是用�
 # @sep Map.entry = ;
 ```
 
-GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 40 个 leaf）。修改后写回项目 `.tblschema` 并触发该项目全表重校验。
+GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 52 个 leaf）。修改后写回项目 `.tblschema` 并触发该项目全表重校验。
 
 `tablet.toml [separators]` 段降级为「程序级默认值」：仅在「新建空项目」时把当前内存中的默认分隔符**拷贝**到新项目 schema 作为初值，之后该项目不再读取 toml；从模板/文件新建项目则继承 source schema 的 separators。
 
@@ -420,10 +443,11 @@ GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 40
 
 序列化策略：`serialize_tblschema` **只输出与默认值不同的 leaf**——一个完全使用默认分隔符的项目，schema 里看不到任何 `# @sep` 行，保持文件干净。
 
-支持的 40 个 leaf 见 @03.4.9（`SeparatorsSection` 字段）。键名规则：
+支持的 52 个 leaf 见 @03.4.9（`SeparatorsSection` 字段）。键名规则：
 
-- 顶级键：`Tuple2 / Tuple3 / Tuple4 / List / Set`
-- 嵌套键：`Map.kv / Map.entry / List_Tuple2.tuple / List_Tuple2.list / Map_Tuple2.kv / ... / List_List_List.list / List_List_List.middle / List_List_List.item / ... / Map_List.entry`
+- 顶级键：`Tuple2 / Tuple3 / Tuple4 / Tuple5 / Tuple6 / List / Set`
+- 嵌套键：`Map.kv / Map.entry / List_Tuple2.tuple / ... / List_Tuple5/6.* / Map_Tuple2.* / ... / Map_Tuple5/6.* / List_List.* / List_List_List.* / Map_List.entry`
+- 原生数组不新增 key：`T[]` 用 `List`，`T[][]` 用 `List_List.*`，`T[][][]` 用 `List_List_List.*`
 
 ### 7.5 引用类型 `@Xxx`
 
@@ -453,10 +477,16 @@ GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 40
 | `List<Map<K,Map<..>>>` | 只支持两层 |
 | `Map<K,Map<K2,Map<..>>>` | 只支持两层 |
 | `Set<Tuple>` | Set 元素只能基础类型 |
+| `T[][][][]` | 数组最多三层 |
+| `txt[]` | 数组叶子不允许 txt |
+| `List<int>[]` / `Map<..>[]` | 数组叶子只能是基础标量或 `@Ref` |
+| `@Struct[]` | Struct 列只支持 `@Struct` 或 `List<@Struct>` |
 
-`txt` 不能进入复合类型（仅允许独立列）；`date` 只允许作为三层列表的叶子；`ref` 可以进入复合类型（@S24）。
+`txt` 不能进入复合类型（仅允许独立列）；`date` 只允许作为三层复合的叶子
+（`List<List<List<date>>>` / `date[][][]`）；`ref` 可以进入复合类型（@S24）。
 
-`List<List<List<P>>>` 固定三层，叶子只能是基础标量（含 `date`）或 `@Table` / `@Enum` 引用（存 id），不能再嵌套，也不允许 `@Struct`。
+`List<List<List<P>>>` 与 `P[][][]` 固定三层，叶子只能是基础标量（含 `date`）或
+`@Table` / `@Enum` 引用（存 id），不能再嵌套，也不允许 `@Struct`。
 
 ### 7.7 跨语言值映射详表
 
@@ -466,7 +496,12 @@ GUI 入口：项目右键 →「项目设置...」→「分隔符」tab（含 40
 | str | `hello` | "hello" | "hello" | "hello" |
 | Tuple2\<int,int\> | `5,10` | int[]{5,10} | [2]int32{5,10} | {5,10} |
 | Tuple2\<int,str\> | `1001,sword` | Tuple2(1001,"sword") | struct{int32,string} | {1001,"sword"} |
+| Tuple5\<int,...\> | `1,2,3,4,5` | Tuple5(1,2,3,4,5) | Tuple5[int32,...] | {1,2,3,4,5} |
 | List\<int\> | `1;2;3` | List.of(1,2,3) | []int32{1,2,3} | {1,2,3} |
+| int[] | `1;2;3` | int[]{1,2,3} | []int32{1,2,3} | {1,2,3} |
+| int[][] | `1,2;3,4` | int[][]{{1,2},{3,4}} | [][]int32{{1,2},{3,4}} | {{1,2},{3,4}} |
+| str[] | `a;b` | String[]{"a","b"} | []string{"a","b"} | {"a","b"} |
+| @Hero[] | `1;2` | int[]{1,2} | []int32{1,2} | {1,2} |
 | Set\<int\> | `1;2;3` | Set.of(1,2,3) | map[int32]struct{} | {[1]=true,[2]=true,[3]=true} |
 | Map\<str,int\> | `hp:100;mp:50` | Map.of("hp",100,"mp",50) | map[string]int32 | {hp=100,mp=50} |
 | List\<Tuple2\<int,int\>\> | `1,2;3,4` | List\<int[]\> | [][2]int32 | {{1,2},{3,4}} |
@@ -646,7 +681,7 @@ camelCase 撞名等价于 PascalCase 撞名（源名必以小写字母开头，�
 |---------|---------|-------------|-----------|
 | 基础类型 | ✅ | int=0 / long=0 / date=0 / float=0.0 / double=0.0 / str="" / bool=false | null |
 | 集合类型（List/Set/Map/嵌套） | ✅ | 空集合（`[]` / `{}`） | null |
-| 元组类型（Tuple2/3/4） | ❌ | — | — |
+| 元组类型（Tuple2..6） | ❌ | — | — |
 | 引用 `@Xxx` | ✅（视作"未引用"） | int=0 | null |
 
 元组**不允许为空**——元组通常表示结构化数据（坐标、奖励），零值可能有业务含义，必须显式填写。
@@ -837,7 +872,7 @@ UI 上是否展示 id 还是 name 由全局开关 `[ui] show_meta_id` 决定（@
 
 格式：`# @sep <key> = <value>`
 
-- key 取自 `SeparatorsSection` 的 40 个 leaf（@7.4）：`Tuple2 / Tuple3 / Tuple4 / List / Set / Struct.field / Map.kv / Map.entry / List_TupleN.tuple / List_TupleN.list / Map_TupleN.{kv,tuple,entry} / Map_List.{kv,item,entry} / List_List.{list,item} / List_List_List.{list,middle,item} / List_Map.{list,entry,kv} / Map_Map.{kv,entry,inner_kv,inner_entry}`
+- key 取自 `SeparatorsSection` 的 52 个 leaf（@7.4）：`Tuple2..6 / List / Set / Struct.field / Map.kv / Map.entry / List_TupleN.tuple / List_TupleN.list（N=2..6） / Map_TupleN.{kv,tuple,entry}（N=2..6） / Map_List.{kv,item,entry} / List_List.{list,item} / List_List_List.{list,middle,item} / List_Map.{list,entry,kv} / Map_Map.{kv,entry,inner_kv,inner_entry}`
 - value 等号两侧 trim，**值本身不再 trim 内部空格**（保留原样以支持空白类分隔符）
 - 必须出现在第一个 `[group/Name]` 之前；之后的 `# @sep` 视作普通注释（与 `# @meta` 同等约束）
 - 未列出 / 未识别的 key 静默忽略，前向兼容

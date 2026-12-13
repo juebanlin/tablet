@@ -1,7 +1,8 @@
 //! 双端异构类型（`export: d`）的类型单元格解析。
 //!
-//! 语法：`client::server`；空侧表示该侧不导出。`txt` 可替代任意一侧的类型，
-//! 数组别名目前只做语法/兼容校验，实际数组 reader 由需求 1 单独实现。
+//! 语法：`client::server`；空侧表示该侧不导出。两侧类型都必须是
+//! `TblType::parse` 能识别的合法类型（含原生数组 `T[]` / `T[][]` / `T[][][]`）。
+//! `txt` 可以作为任意一侧：它在规则层是“接受任意文本”的通配，因此不作为 canonical。
 
 use anyhow::{bail, Result};
 
@@ -18,8 +19,6 @@ pub struct TypePair {
     pub client: Option<String>,
     pub server: Option<String>,
     pub canonical: String,
-    /// 任一侧使用了 `T[]` / `T[][]` / `T[][][]`。
-    pub array_used: bool,
 }
 
 /// 解析 `client::server`。非 `::` 的普通类型返回两侧都为空、canonical 为原值的结构。
@@ -38,57 +37,24 @@ pub fn parse(raw: &str) -> Result<TypePair> {
     };
     let client = client_raw.filter(|s| !s.is_empty()).map(str::to_string);
     let server = server_raw.filter(|s| !s.is_empty()).map(str::to_string);
-    let array_used = client.as_deref().is_some_and(has_array_suffix)
-        || server.as_deref().is_some_and(has_array_suffix);
-    let client_norm = client.as_deref().and_then(normalize);
-    let server_norm = server.as_deref().and_then(normalize);
     // 不做类型之间的硬编码兼容矩阵：两侧各自必须能解析成合法类型，
     // 是否真的兼容由“同一单元格分别按两侧类型校验”决定。
     for (label, ty) in [("客户端", &client), ("服务端", &server)] {
         if let Some(ty) = ty {
-            let check = normalize(ty).unwrap_or_else(|| ty.clone());
-            if TblType::parse(&check).is_none() {
+            if TblType::parse(ty).is_none() {
                 bail!("{label}类型无法识别：{ty}");
             }
         }
     }
-    let canonical = client_norm
-        .or(server_norm)
-        .unwrap_or_else(|| "txt".to_string());
-    if canonical != "txt" && TblType::parse(&canonical).is_none() {
-        bail!("无法识别的类型：{canonical}");
-    }
-    Ok(TypePair { client, server, canonical, array_used })
-}
-
-fn has_array_suffix(s: &str) -> bool {
-    s.trim_end().ends_with("[]")
-}
-
-/// `int[]` -> `List<int>`；`int[][]` -> `List<List<int>>`；`txt` -> 文本。
-/// 非数组、非 txt 的类型原样返回并校验。
-fn normalize(s: &str) -> Option<String> {
-    let s = s.trim();
-    if s == "txt" {
-        return None;
-    }
-    let mut level = 0usize;
-    let mut base = s;
-    while let Some(stripped) = base.strip_suffix("[]") {
-        level += 1;
-        base = stripped.trim_end();
-    }
-    if level > 3 {
-        return Some(format!("__invalid__:{s}"));
-    }
-    if level == 0 {
-        return Some(s.to_string());
-    }
-    let mut ty = base.to_string();
-    for _ in 0..level {
-        ty = format!("List<{ty}>");
-    }
-    Some(ty)
+    // canonical 用于 `.tbl` 数据解码、规则、JSON/XML 默认输出：
+    // `txt` 是“任意文本”的通配，不能当结构类型用，跳过它取另一侧。
+    let canonical = client
+        .as_deref()
+        .filter(|s| *s != "txt")
+        .or_else(|| server.as_deref().filter(|s| *s != "txt"))
+        .unwrap_or("txt")
+        .to_string();
+    Ok(TypePair { client, server, canonical })
 }
 
 #[cfg(test)]
@@ -123,10 +89,28 @@ mod tests {
         assert_eq!(p.canonical, "List<int>");
         assert_eq!(p.client.as_deref(), Some("List<int>"));
         assert_eq!(p.server.as_deref(), Some("Tuple2<int,int>"));
+    }
+
+    #[test]
+    fn arrays_are_first_class_types() {
+        let p = parse("int[]::List<int>").unwrap();
+        assert_eq!(p.canonical, "int[]");
+        assert_eq!(p.client.as_deref(), Some("int[]"));
 
         let p = parse("List<int>::int[]").unwrap();
         assert_eq!(p.canonical, "List<int>");
-        assert!(p.array_used);
+        assert_eq!(p.server.as_deref(), Some("int[]"));
+
+        let p = parse("::int[][]").unwrap();
+        assert_eq!(p.canonical, "int[][]");
+        assert_eq!(p.server.as_deref(), Some("int[][]"));
+
+        let p = parse("int[][][]::@Hero[]").unwrap();
+        assert_eq!(p.canonical, "int[][][]");
+        assert_eq!(p.server.as_deref(), Some("@Hero[]"));
+
+        assert!(parse("int[][][][]::txt").is_err());
+        assert!(parse("List<int>[]::int[]").is_err());
     }
 
     #[test]
@@ -137,6 +121,7 @@ mod tests {
         assert!(parse("List<int>::List<long>").is_ok());
         assert!(parse("int::List<int>").is_ok());
         assert!(parse("List<int>::Tuple2<int,int>").is_ok());
+        assert!(parse("Tuple5<int,int,int,int,int>::Tuple6<int,int,int,int,int,int>").is_ok());
         assert!(parse("int::NoSuchType").is_err());
         assert!(parse("a::b::c").is_err());
     }

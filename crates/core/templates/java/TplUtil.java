@@ -19,7 +19,7 @@ public class TplUtil {
 
     public static Object parseField(String raw, String tblType, SepConfig sep) {
         Paradigm p = Paradigm.of(tblType);
-        if (raw == null || raw.isEmpty()) return p.defaultValue();
+        if (raw == null || raw.isEmpty()) return p.defaultValue(tblType);
         return p.parse(raw, tblType, sep);
     }
 

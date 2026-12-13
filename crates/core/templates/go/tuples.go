@@ -24,6 +24,23 @@ type Tuple4[A, B, C, D any] struct {
 	F3 D
 }
 
+type Tuple5[A, B, C, D, E any] struct {
+	F0 A
+	F1 B
+	F2 C
+	F3 D
+	F4 E
+}
+
+type Tuple6[A, B, C, D, E, F any] struct {
+	F0 A
+	F1 B
+	F2 C
+	F3 D
+	F4 E
+	F5 F
+}
+
 // === 通用 Tuple 解析 ===
 
 func ParseTuple2[A, B any](raw, sep string, fa func(string) A, fb func(string) B) Tuple2[A, B] {
@@ -67,6 +84,51 @@ func ParseTuple4[A, B, C, D any](raw, sep string, fa func(string) A, fb func(str
 	}
 	if len(parts) > 3 {
 		t.F3 = fd(strings.TrimSpace(parts[3]))
+	}
+	return t
+}
+
+func ParseTuple5[A, B, C, D, E any](raw, sep string, fa func(string) A, fb func(string) B, fc func(string) C, fd func(string) D, fe func(string) E) Tuple5[A, B, C, D, E] {
+	parts := strings.SplitN(raw, sep, 5)
+	var t Tuple5[A, B, C, D, E]
+	if len(parts) > 0 {
+		t.F0 = fa(strings.TrimSpace(parts[0]))
+	}
+	if len(parts) > 1 {
+		t.F1 = fb(strings.TrimSpace(parts[1]))
+	}
+	if len(parts) > 2 {
+		t.F2 = fc(strings.TrimSpace(parts[2]))
+	}
+	if len(parts) > 3 {
+		t.F3 = fd(strings.TrimSpace(parts[3]))
+	}
+	if len(parts) > 4 {
+		t.F4 = fe(strings.TrimSpace(parts[4]))
+	}
+	return t
+}
+
+func ParseTuple6[A, B, C, D, E, F any](raw, sep string, fa func(string) A, fb func(string) B, fc func(string) C, fd func(string) D, fe func(string) E, ff func(string) F) Tuple6[A, B, C, D, E, F] {
+	parts := strings.SplitN(raw, sep, 6)
+	var t Tuple6[A, B, C, D, E, F]
+	if len(parts) > 0 {
+		t.F0 = fa(strings.TrimSpace(parts[0]))
+	}
+	if len(parts) > 1 {
+		t.F1 = fb(strings.TrimSpace(parts[1]))
+	}
+	if len(parts) > 2 {
+		t.F2 = fc(strings.TrimSpace(parts[2]))
+	}
+	if len(parts) > 3 {
+		t.F3 = fd(strings.TrimSpace(parts[3]))
+	}
+	if len(parts) > 4 {
+		t.F4 = fe(strings.TrimSpace(parts[4]))
+	}
+	if len(parts) > 5 {
+		t.F5 = ff(strings.TrimSpace(parts[5]))
 	}
 	return t
 }

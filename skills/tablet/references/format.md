@@ -51,15 +51,18 @@ max_level | int | 100 | cs | 等级上限
 ### `# @sep`
 
 格式 `# @sep <key> = <value>`（**等号**分隔，`Map.kv` 里本来就有冒号，所以不能用冒号）。
-只写与默认不同的项；未知 key 忽略。40 个 key：
+只写与默认不同的项；未知 key 忽略。52 个 key（原生数组不新增 key，复用 List 家族）：
 
 ```text
-List  Set  Tuple2  Tuple3  Tuple4  Map.kv  Map.entry
+List  Set  Tuple2  Tuple3  Tuple4  Tuple5  Tuple6  Map.kv  Map.entry
 List_Tuple2.tuple  List_Tuple2.list  List_Tuple3.tuple  List_Tuple3.list
-List_Tuple4.tuple  List_Tuple4.list
+List_Tuple4.tuple  List_Tuple4.list  List_Tuple5.tuple  List_Tuple5.list
+List_Tuple6.tuple  List_Tuple6.list
 Map_Tuple2.kv  Map_Tuple2.tuple  Map_Tuple2.entry
 Map_Tuple3.kv  Map_Tuple3.tuple  Map_Tuple3.entry
 Map_Tuple4.kv  Map_Tuple4.tuple  Map_Tuple4.entry
+Map_Tuple5.kv  Map_Tuple5.tuple  Map_Tuple5.entry
+Map_Tuple6.kv  Map_Tuple6.tuple  Map_Tuple6.entry
 Map_List.kv  Map_List.item  Map_List.entry
 List_List.list  List_List.item  List_List_List.list  List_List_List.middle  List_List_List.item
 List_Map.list  List_Map.entry  List_Map.kv
@@ -229,7 +232,9 @@ start_pos   | Tuple2<int,int> | 5,10 | cs | 出生坐标
 
 ### `.tblschema` 里的合法类型字符串
 
-见 `types.md`。类型字符串本身也参与校验：`List<List<List<int>>>` 合法（固定三层，叶子基础标量或 `@Table` / `@Enum`），`List<List<List<List<int>>>>`、`Tuple5<...>`、`Set<Tuple2<...>>` 会报错。
+见 `types.md`。类型字符串本身也参与校验：`List<List<List<int>>>`、`int[][][]`、`Tuple5<...>`、
+`Tuple6<...>` 合法（数组最多三层，叶子基础标量或 `@Table` / `@Enum`），
+`List<List<List<List<int>>>>`、`int[][][][]`、`Set<Tuple2<...>>`、`txt[]` 会报错。
 
 ---
 

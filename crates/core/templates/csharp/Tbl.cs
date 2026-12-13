@@ -33,6 +33,27 @@ namespace {{NAMESPACE}}
         public Tuple4(TA a, TB b, TC c, TD d) { Item1 = a; Item2 = b; Item3 = c; Item4 = d; }
     }
 
+    public readonly struct Tuple5<TA, TB, TC, TD, TE>
+    {
+        public readonly TA Item1;
+        public readonly TB Item2;
+        public readonly TC Item3;
+        public readonly TD Item4;
+        public readonly TE Item5;
+        public Tuple5(TA a, TB b, TC c, TD d, TE e) { Item1 = a; Item2 = b; Item3 = c; Item4 = d; Item5 = e; }
+    }
+
+    public readonly struct Tuple6<TA, TB, TC, TD, TE, TF>
+    {
+        public readonly TA Item1;
+        public readonly TB Item2;
+        public readonly TC Item3;
+        public readonly TD Item4;
+        public readonly TE Item5;
+        public readonly TF Item6;
+        public Tuple6(TA a, TB b, TC c, TD d, TE e, TF f) { Item1 = a; Item2 = b; Item3 = c; Item4 = d; Item5 = e; Item6 = f; }
+    }
+
     public sealed class SepConfig
     {
         public string List = ";";
@@ -43,6 +64,8 @@ namespace {{NAMESPACE}}
         public string Tuple2 = ",";
         public string Tuple3 = ",";
         public string Tuple4 = ",";
+        public string Tuple5 = ",";
+        public string Tuple6 = ",";
         public string MapKv = ":";
         public string MapEntry = ";";
         public string ListTuple2Tuple = ",";
@@ -51,6 +74,10 @@ namespace {{NAMESPACE}}
         public string ListTuple3List = ";";
         public string ListTuple4Tuple = ",";
         public string ListTuple4List = ";";
+        public string ListTuple5Tuple = ",";
+        public string ListTuple5List = ";";
+        public string ListTuple6Tuple = ",";
+        public string ListTuple6List = ";";
         public string MapTuple2Kv = ":";
         public string MapTuple2Tuple = ",";
         public string MapTuple2Entry = ";";
@@ -60,6 +87,12 @@ namespace {{NAMESPACE}}
         public string MapTuple4Kv = ":";
         public string MapTuple4Tuple = ",";
         public string MapTuple4Entry = ";";
+        public string MapTuple5Kv = ":";
+        public string MapTuple5Tuple = ",";
+        public string MapTuple5Entry = ";";
+        public string MapTuple6Kv = ":";
+        public string MapTuple6Tuple = ",";
+        public string MapTuple6Entry = ";";
         public string MapListKv = ":";
         public string MapListItem = ",";
         public string MapListEntry = ";";
@@ -156,6 +189,52 @@ namespace {{NAMESPACE}}
             return set;
         }
 
+        // 原生数组：直接按长度分配精确数组，不经过 List<T>。
+        public static T[] ParseArray<T>(string raw, string sep, Func<string, T> f)
+        {
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<T>();
+            var parts = Split(raw, sep);
+            var arr = new T[parts.Count];
+            for (int i = 0; i < parts.Count; i++) arr[i] = f(parts[i]);
+            return arr;
+        }
+
+        public static T[][] ParseArray2<T>(string raw, string outerSep, string innerSep, Func<string, T> f)
+        {
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<T[]>();
+            var rows = Split(raw, outerSep);
+            var arr = new T[rows.Count][];
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var items = Split(rows[i], innerSep);
+                var row = new T[items.Count];
+                for (int j = 0; j < items.Count; j++) row[j] = f(items[j]);
+                arr[i] = row;
+            }
+            return arr;
+        }
+
+        public static T[][][] ParseArray3<T>(string raw, string outerSep, string middleSep, string innerSep, Func<string, T> f)
+        {
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<T[][]>();
+            var blocks = Split(raw, outerSep);
+            var arr = new T[blocks.Count][][];
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var rows = Split(blocks[i], middleSep);
+                var block = new T[rows.Count][];
+                for (int j = 0; j < rows.Count; j++)
+                {
+                    var items = Split(rows[j], innerSep);
+                    var row = new T[items.Count];
+                    for (int k = 0; k < items.Count; k++) row[k] = f(items[k]);
+                    block[j] = row;
+                }
+                arr[i] = block;
+            }
+            return arr;
+        }
+
         public static Dictionary<TK, TV> ParseMap<TK, TV>(string raw, string kvSep, string entrySep,
                                                           Func<string, TK> fk, Func<string, TV> fv)
         {
@@ -191,6 +270,22 @@ namespace {{NAMESPACE}}
             var p = SplitN(raw, sep, 4);
             if (p.Count != 4) return default;
             return new Tuple4<TA, TB, TC, TD>(fa(p[0]), fb(p[1]), fc(p[2]), fd(p[3]));
+        }
+
+        public static Tuple5<TA, TB, TC, TD, TE> ParseTuple5<TA, TB, TC, TD, TE>(string raw, string sep,
+            Func<string, TA> fa, Func<string, TB> fb, Func<string, TC> fc, Func<string, TD> fd, Func<string, TE> fe)
+        {
+            var p = SplitN(raw, sep, 5);
+            if (p.Count != 5) return default;
+            return new Tuple5<TA, TB, TC, TD, TE>(fa(p[0]), fb(p[1]), fc(p[2]), fd(p[3]), fe(p[4]));
+        }
+
+        public static Tuple6<TA, TB, TC, TD, TE, TF> ParseTuple6<TA, TB, TC, TD, TE, TF>(string raw, string sep,
+            Func<string, TA> fa, Func<string, TB> fb, Func<string, TC> fc, Func<string, TD> fd, Func<string, TE> fe, Func<string, TF> ff)
+        {
+            var p = SplitN(raw, sep, 6);
+            if (p.Count != 6) return default;
+            return new Tuple6<TA, TB, TC, TD, TE, TF>(fa(p[0]), fb(p[1]), fc(p[2]), fd(p[3]), fe(p[4]), ff(p[5]));
         }
     }
 

@@ -64,6 +64,15 @@ check("两侧示例可见", opened.examples.every((x) => x && x !== "—"), open
 check("引用类型搜索存在", opened.refSearch === 2, opened);
 
 async function setSide(side, label, params = []) {
+  // 内嵌选择器：先切到「数据类型」tab（引用 tab 会屏蔽范式点击的效果），
+  // 等它重渲染出范式列表后再点。
+  await evalJs(`(() => {
+    const ed = document.querySelector('[data-dts-editor="${side}"]');
+    const dataTab = ed.querySelector('[data-dts-tab="data"]');
+    if (dataTab) dataTab.click();
+    return true;
+  })()`);
+  await sleep(150);
   const ok = await evalJs(`(() => {
     const ed = document.querySelector('[data-dts-editor="${side}"]');
     const item = [...ed.querySelectorAll('[data-dts-paradigm]')].find(x => x.textContent === ${JSON.stringify(label)});
@@ -104,6 +113,11 @@ const L = (v) => ({ label: "List<_>", params: [v] });
 const LL = (v) => ({ label: "List<List<_>>", params: [v] });
 const LLL = (v) => ({ label: "List<List<List<_>>>", params: [v] });
 const T2 = (a, b) => ({ label: "Tuple2<_,_>", params: [a, b] });
+const T5 = (a, b, c, d, e) => ({ label: "Tuple5<_,_,_,_,_>", params: [a, b, c, d, e] });
+const T6 = (a, b, c, d, e, f) => ({ label: "Tuple6<_,_,_,_,_,_>", params: [a, b, c, d, e, f] });
+const A1 = (v) => ({ label: "_[]", params: [v] });
+const A2 = (v) => ({ label: "_[][]", params: [v] });
+const A3 = (v) => ({ label: "_[][][]", params: [v] });
 const S = (v) => ({ label: "Set<_>", params: [v] });
 const M = (k, v) => ({ label: "Map<_,_>", params: [k, v] });
 
@@ -122,6 +136,17 @@ const matrix = [
   ["Map<int,str> / List<int>", M("int", "str"), L("int"), false],
   ["List<List<int>> / List<List<long>>", LL("int"), LL("long"), true],
   ["List<List<int>> / List<int>", LL("int"), L("int"), false],
+  // 原生数组与同层 List 共用单元格表示
+  ["int[] / List<int>", A1("int"), L("int"), true],
+  ["List<int> / int[]", L("int"), A1("int"), true],
+  ["int[][] / List<List<int>>", A2("int"), LL("int"), true],
+  ["int[][][] / List<List<List<int>>>", A3("int"), LLL("int"), true],
+  ["int[] / int[][]", A1("int"), A2("int"), false],
+  ["int[] / int[][][]", A1("int"), A3("int"), false],
+  // Tuple5 / Tuple6 家族
+  ["Tuple5 / Tuple5", T5("int", "int", "int", "int", "int"), T5("int", "int", "int", "int", "int"), true],
+  ["Tuple6 / Tuple6", T6("int", "int", "int", "int", "int", "int"), T6("int", "int", "int", "int", "int", "int"), true],
+  ["Tuple5 / Tuple6", T5("int", "int", "int", "int", "int"), T6("int", "int", "int", "int", "int", "int"), false],
 ];
 
 for (const [name, c, s, want] of matrix) {

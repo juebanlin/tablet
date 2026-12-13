@@ -536,6 +536,63 @@ namespace {{NAMESPACE}}
             return outer;
         }
 
+        /// <summary>3D 位置流 + 精确数组分配（GetArray3 用）。</summary>
+        T[][][] ReadNested3ShapePosArray<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.ShapePos == null) c.ShapePos = BuildShapePos(c);
+            var meta = c.ShapePos;
+            int valueCount = meta.ValueCount;
+            var shapes = meta.Shapes;
+            var shapeIds = meta.ShapeIds;
+            if (row < 0 || row >= valueCount) return Array.Empty<T[][]>();
+            int shapeId = shapeIds[row];
+            var counts = shapes[shapeId];
+            int positionCount = meta.Modes.Length;
+            var posVals = new long[positionCount][];
+            for (int pi = 0; pi < positionCount; pi++)
+            {
+                int start = meta.PosPrefix[pi][row];
+                int count = CountAt(counts, pi);
+                var vals = new long[count];
+                for (int i = 0; i < count; i++)
+                {
+                    long v;
+                    if (meta.Modes[pi] == 0)
+                    {
+                        v = meta.RawBase[pi] + (long)ReadPackedBits(Data, meta.RawStart[pi], start + i, meta.RawWidth[pi]);
+                    }
+                    else
+                    {
+                        int di = (int)ReadPackedBits(Data, meta.IdxStart[pi], start + i, meta.IdxWidth[pi]);
+                        v = meta.DictBase[pi] + (long)ReadPackedBits(Data, meta.DictStart[pi], di, meta.DictWidth[pi]);
+                    }
+                    vals[i] = v;
+                }
+                posVals[pi] = vals;
+            }
+            int ci = 1;
+            var outer = new T[counts[0]][][];
+            var cursor = new int[positionCount];
+            for (int o = 0; o < counts[0]; o++)
+            {
+                int mc = counts[ci++];
+                var mid = new T[mc][];
+                for (int m = 0; m < mc; m++)
+                {
+                    int ic = counts[ci++];
+                    var inner = new T[ic];
+                    for (int k = 0; k < ic; k++)
+                    {
+                        if (k >= positionCount) throw new InvalidDataException("3D 位置流不足");
+                        inner[k] = conv(posVals[k][cursor[k]++]);
+                    }
+                    mid[m] = inner;
+                }
+                outer[o] = mid;
+            }
+            return outer;
+        }
+
         Num1Meta BuildNum1(TblBinColumn c)
         {
             int countsStart = c.Offset + 14;
@@ -1238,6 +1295,80 @@ namespace {{NAMESPACE}}
             return outer;
         }
 
+        T[] ReadLayeredArray1<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.Layered == null) c.Layered = BuildLayered(c);
+            var m = c.Layered;
+            int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
+            int n = m.ShapeData[m.ShapeStart[cell]];
+            var arr = new T[n];
+            for (int i = 0; i < n; i++)
+                arr[i] = conv(LayeredValue(m.Positions[i], m.Positions[i].StartAt(cell)));
+            return arr;
+        }
+
+        T[][] ReadLayeredArray2<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.Layered == null) c.Layered = BuildLayered(c);
+            var m = c.Layered;
+            int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
+            int sc = m.ShapeStart[cell];
+            int oc = m.ShapeData[sc];
+            int gen = ++m.Gen;
+            int ci = sc + 1;
+            var outer = new T[oc][];
+            for (int o = 0; o < oc; o++)
+            {
+                int mc = m.ShapeData[ci++];
+                var inner = new T[mc];
+                for (int k = 0; k < mc; k++)
+                {
+                    if (m.Stamp[k] != gen)
+                    {
+                        m.Scratch[k] = m.Positions[k].StartAt(cell);
+                        m.Stamp[k] = gen;
+                    }
+                    inner[k] = conv(LayeredValue(m.Positions[k], m.Scratch[k]++));
+                }
+                outer[o] = inner;
+            }
+            return outer;
+        }
+
+        T[][][] ReadLayeredArray3<T>(TblBinColumn c, int row, Func<long, T> conv)
+        {
+            if (c.Layered == null) c.Layered = BuildLayered(c);
+            var m = c.Layered;
+            int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
+            int sc = m.ShapeStart[cell];
+            int oc = m.ShapeData[sc];
+            int gen = ++m.Gen;
+            int ci = sc + 1;
+            var outer = new T[oc][][];
+            for (int o = 0; o < oc; o++)
+            {
+                int mc = m.ShapeData[ci++];
+                var mid = new T[mc][];
+                for (int mm = 0; mm < mc; mm++)
+                {
+                    int ic = m.ShapeData[ci++];
+                    var inner = new T[ic];
+                    for (int k = 0; k < ic; k++)
+                    {
+                        if (m.Stamp[k] != gen)
+                        {
+                            m.Scratch[k] = m.Positions[k].StartAt(cell);
+                            m.Stamp[k] = gen;
+                        }
+                        inner[k] = conv(LayeredValue(m.Positions[k], m.Scratch[k]++));
+                    }
+                    mid[mm] = inner;
+                }
+                outer[o] = mid;
+            }
+            return outer;
+        }
+
         static void AddLeaves(int[] shape, int[] totalLeaves)
         {
             int ci = 1;
@@ -1504,6 +1635,91 @@ namespace {{NAMESPACE}}
             return outer;
         }
 
+        // 原生数组：按 count/shape 精确分配，不经过 List<T> 再转换。
+        public T[] GetArray<T>(int col, int row, Func<long, T> conv)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag == TagLayered) return ReadLayeredArray1<T>(c, row, conv);
+            if (c.Tag != TagNum1I32 && c.Tag != TagNum1I64)
+                throw new InvalidOperationException("该列不是一维数值数组");
+            if (c.Num1 == null) c.Num1 = BuildNum1(c);
+            int count = c.Num1.Starts[row + 1] - c.Num1.Starts[row];
+            int leaf = c.Num1.Starts[row];
+            var arr = new T[count];
+            for (int i = 0; i < count; i++)
+                arr[i] = conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, c.Num1.PackedStart));
+            return arr;
+        }
+
+        public T[][] GetArray2<T>(int col, int row, Func<long, T> conv)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag == TagLayered) return ReadLayeredArray2<T>(c, row, conv);
+            if (c.Tag != TagNum2I32 && c.Tag != TagNum2I64)
+                throw new InvalidOperationException("该列不是二维数值数组");
+            if (c.Num2 == null) c.Num2 = BuildNum2(c);
+            int shapePos = c.Num2.ShapeStarts[row];
+            byte countWidth = Data[c.Offset + 13];
+            int outN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+            var shape = new int[outN];
+            for (int o = 0; o < outN; o++) shape[o] = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+            int leaf = c.Num2.Starts[row];
+            int packedStart = c.Num2.PackedStart;
+            var outer = new T[outN][];
+            for (int o = 0; o < outN; o++)
+            {
+                var inner = new T[shape[o]];
+                for (int i = 0; i < inner.Length; i++)
+                    inner[i] = conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart));
+                outer[o] = inner;
+            }
+            return outer;
+        }
+
+        public T[][][] GetArray3<T>(int col, int row, Func<long, T> conv)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag == TagLayered) return ReadLayeredArray3<T>(c, row, conv);
+            if (c.Tag == TagInt3ShapePosI32 || c.Tag == TagInt3ShapePosI64)
+                return ReadNested3ShapePosArray<T>(c, row, conv);
+            if (c.Tag != TagInt3I32 && c.Tag != TagInt3I64)
+                throw new InvalidOperationException("该列不是三层整数数组");
+            if (c.Int3 == null) c.Int3 = BuildInt3(c);
+            int shapePos = c.Int3.ShapeStarts[row];
+            byte countWidth = Data[c.Offset + 13];
+            int outN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+            var counts = new int[outN][];
+            for (int o = 0; o < outN; o++)
+            {
+                int midN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+                var innerCounts = new int[midN];
+                for (int m = 0; m < midN; m++) innerCounts[m] = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
+                counts[o] = innerCounts;
+            }
+            int leaf = c.Int3.Starts[row];
+            int packedStart = c.Int3.PackedStart;
+            var outer = new T[outN][][];
+            for (int o = 0; o < outN; o++)
+            {
+                var mid = new T[counts[o].Length][];
+                for (int m = 0; m < mid.Length; m++)
+                {
+                    var inner = new T[counts[o][m]];
+                    for (int k = 0; k < inner.Length; k++)
+                        inner[k] = conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart));
+                    mid[m] = inner;
+                }
+                outer[o] = mid;
+            }
+            return outer;
+        }
+
         public Dictionary<TK, List<TV>> GetMapList<TK, TV>(int col, int row,
             Func<long, TK> keyConv, Func<long, TV> valConv)
         {
@@ -1602,6 +1818,35 @@ namespace {{NAMESPACE}}
                 c3(ReadFlat(c, i + 2)), c4(ReadFlat(c, i + 3)));
         }
 
+        public Tuple5<T1, T2, T3, T4, T5> GetTuple5<T1, T2, T3, T4, T5>(int col, int row,
+            Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4, Func<long, T5> c5)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag != TagTupleNumI32 && c.Tag != TagTupleNumI64)
+                throw new InvalidOperationException("该列不是数值元组");
+            int i = row * 5;
+            return new Tuple5<T1, T2, T3, T4, T5>(
+                c1(ReadFlat(c, i)), c2(ReadFlat(c, i + 1)), c3(ReadFlat(c, i + 2)),
+                c4(ReadFlat(c, i + 3)), c5(ReadFlat(c, i + 4)));
+        }
+
+        public Tuple6<T1, T2, T3, T4, T5, T6> GetTuple6<T1, T2, T3, T4, T5, T6>(int col, int row,
+            Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4,
+            Func<long, T5> c5, Func<long, T6> c6)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag != TagTupleNumI32 && c.Tag != TagTupleNumI64)
+                throw new InvalidOperationException("该列不是数值元组");
+            int i = row * 6;
+            return new Tuple6<T1, T2, T3, T4, T5, T6>(
+                c1(ReadFlat(c, i)), c2(ReadFlat(c, i + 1)), c3(ReadFlat(c, i + 2)),
+                c4(ReadFlat(c, i + 3)), c5(ReadFlat(c, i + 4)), c6(ReadFlat(c, i + 5)));
+        }
+
         public List<Tuple2<T1, T2>> GetListTuple2<T1, T2>(int col, int row,
             Func<long, T1> c1, Func<long, T2> c2)
         {
@@ -1655,6 +1900,49 @@ namespace {{NAMESPACE}}
                 long d = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
                 long e = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
                 list.Add(new Tuple4<T1, T2, T3, T4>(c1(a), c2(b), c3(d), c4(e)));
+            }
+            return list;
+        }
+
+        public List<Tuple5<T1, T2, T3, T4, T5>> GetListTuple5<T1, T2, T3, T4, T5>(int col, int row,
+            Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4, Func<long, T5> c5)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            CheckNum1(c);
+            ReadCountedRow(c, row, 5, out int count, out int leaf, out int ps);
+            var list = new List<Tuple5<T1, T2, T3, T4, T5>>(count);
+            for (int i = 0; i < count; i++)
+            {
+                long v1 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v2 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v3 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v4 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v5 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                list.Add(new Tuple5<T1, T2, T3, T4, T5>(c1(v1), c2(v2), c3(v3), c4(v4), c5(v5)));
+            }
+            return list;
+        }
+
+        public List<Tuple6<T1, T2, T3, T4, T5, T6>> GetListTuple6<T1, T2, T3, T4, T5, T6>(int col, int row,
+            Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3, Func<long, T4> c4, Func<long, T5> c5, Func<long, T6> c6)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            CheckNum1(c);
+            ReadCountedRow(c, row, 6, out int count, out int leaf, out int ps);
+            var list = new List<Tuple6<T1, T2, T3, T4, T5, T6>>(count);
+            for (int i = 0; i < count; i++)
+            {
+                long v1 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v2 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v3 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v4 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v5 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                long v6 = c.PackedBase + (long)ReadPackedAt(c, leaf++, ps);
+                list.Add(new Tuple6<T1, T2, T3, T4, T5, T6>(c1(v1), c2(v2), c3(v3), c4(v4), c5(v5), c6(v6)));
             }
             return list;
         }
@@ -1763,6 +2051,61 @@ namespace {{NAMESPACE}}
                 long d = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
                 long f = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
                 map[keyConv(k)] = new Tuple4<T1, T2, T3, T4>(c1(a), c2(b), c3(d), c4(f));
+            }
+            return map;
+        }
+
+        public Dictionary<TK, Tuple5<T1, T2, T3, T4, T5>> GetMapTuple5<TK, T1, T2, T3, T4, T5>(int col, int row,
+            Func<long, TK> keyConv, Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3,
+            Func<long, T4> c4, Func<long, T5> c5)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag != TagMapNum) throw new InvalidOperationException("该列不是数值 Map");
+            long keyBase = ReadI64(Data, c.Offset);
+            byte keyWidth = Data[c.Offset + 8];
+            long valBase = ReadI64(Data, c.Offset + 9);
+            byte valWidth = Data[c.Offset + 17];
+            ReadMapRow(c, row, 5, out int entries, out int keyLeaf, out int valLeaf, out int keyStart, out int valStart);
+            var map = new Dictionary<TK, Tuple5<T1, T2, T3, T4, T5>>();
+            for (int e = 0; e < entries; e++)
+            {
+                long k = keyBase + (long)ReadPackedBits(Data, keyStart, keyLeaf++, keyWidth);
+                long v1 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v2 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v3 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v4 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v5 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                map[keyConv(k)] = new Tuple5<T1, T2, T3, T4, T5>(c1(v1), c2(v2), c3(v3), c4(v4), c5(v5));
+            }
+            return map;
+        }
+
+        public Dictionary<TK, Tuple6<T1, T2, T3, T4, T5, T6>> GetMapTuple6<TK, T1, T2, T3, T4, T5, T6>(int col, int row,
+            Func<long, TK> keyConv, Func<long, T1> c1, Func<long, T2> c2, Func<long, T3> c3,
+            Func<long, T4> c4, Func<long, T5> c5, Func<long, T6> c6)
+        {
+            int rr;
+            Resolve(col, row, out var c, out rr);
+            row = rr;
+            if (c.Tag != TagMapNum) throw new InvalidOperationException("该列不是数值 Map");
+            long keyBase = ReadI64(Data, c.Offset);
+            byte keyWidth = Data[c.Offset + 8];
+            long valBase = ReadI64(Data, c.Offset + 9);
+            byte valWidth = Data[c.Offset + 17];
+            ReadMapRow(c, row, 6, out int entries, out int keyLeaf, out int valLeaf, out int keyStart, out int valStart);
+            var map = new Dictionary<TK, Tuple6<T1, T2, T3, T4, T5, T6>>();
+            for (int e = 0; e < entries; e++)
+            {
+                long k = keyBase + (long)ReadPackedBits(Data, keyStart, keyLeaf++, keyWidth);
+                long v1 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v2 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v3 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v4 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v5 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                long v6 = valBase + (long)ReadPackedBits(Data, valStart, valLeaf++, valWidth);
+                map[keyConv(k)] = new Tuple6<T1, T2, T3, T4, T5, T6>(c1(v1), c2(v2), c3(v3), c4(v4), c5(v5), c6(v6));
             }
             return map;
         }
@@ -1998,6 +2341,8 @@ namespace {{NAMESPACE}}
                 case "Tuple2": Sep.Tuple2 = val; break;
                 case "Tuple3": Sep.Tuple3 = val; break;
                 case "Tuple4": Sep.Tuple4 = val; break;
+                case "Tuple5": Sep.Tuple5 = val; break;
+                case "Tuple6": Sep.Tuple6 = val; break;
                 case "List": Sep.List = val; break;
                 case "Set": Sep.Set = val; break;
                 case "Map.kv": Sep.MapKv = val; break;
@@ -2008,6 +2353,10 @@ namespace {{NAMESPACE}}
                 case "List_Tuple3.list": Sep.ListTuple3List = val; break;
                 case "List_Tuple4.tuple": Sep.ListTuple4Tuple = val; break;
                 case "List_Tuple4.list": Sep.ListTuple4List = val; break;
+                case "List_Tuple5.tuple": Sep.ListTuple5Tuple = val; break;
+                case "List_Tuple5.list": Sep.ListTuple5List = val; break;
+                case "List_Tuple6.tuple": Sep.ListTuple6Tuple = val; break;
+                case "List_Tuple6.list": Sep.ListTuple6List = val; break;
                 case "Map_Tuple2.kv": Sep.MapTuple2Kv = val; break;
                 case "Map_Tuple2.tuple": Sep.MapTuple2Tuple = val; break;
                 case "Map_Tuple2.entry": Sep.MapTuple2Entry = val; break;
@@ -2017,6 +2366,12 @@ namespace {{NAMESPACE}}
                 case "Map_Tuple4.kv": Sep.MapTuple4Kv = val; break;
                 case "Map_Tuple4.tuple": Sep.MapTuple4Tuple = val; break;
                 case "Map_Tuple4.entry": Sep.MapTuple4Entry = val; break;
+                case "Map_Tuple5.kv": Sep.MapTuple5Kv = val; break;
+                case "Map_Tuple5.tuple": Sep.MapTuple5Tuple = val; break;
+                case "Map_Tuple5.entry": Sep.MapTuple5Entry = val; break;
+                case "Map_Tuple6.kv": Sep.MapTuple6Kv = val; break;
+                case "Map_Tuple6.tuple": Sep.MapTuple6Tuple = val; break;
+                case "Map_Tuple6.entry": Sep.MapTuple6Entry = val; break;
                 case "Map_List.kv": Sep.MapListKv = val; break;
                 case "Map_List.item": Sep.MapListItem = val; break;
                 case "Map_List.entry": Sep.MapListEntry = val; break;

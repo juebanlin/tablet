@@ -93,18 +93,25 @@ fn t_go_decl(t: &TblType) -> String {
         Paradigm::Tuple2 => format!("Tuple2[{},{}]", g(&p[0]), g(&p[1])),
         Paradigm::Tuple3 => format!("Tuple3[{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2])),
         Paradigm::Tuple4 => format!("Tuple4[{},{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => format!("Tuple{}[{}]", p.len(), go_type_list(p)),
         Paradigm::List => format!("[]{}", g(&p[0])),
+        // Go 的 List 与原生数组都是 slice。
+        Paradigm::Array => format!("[]{}", g(&p[0])),
         Paradigm::Set => format!("map[{}]struct{{}}", g(&p[0])),
         Paradigm::Map => format!("map[{}]{}", g(&p[0]), g(&p[1])),
         Paradigm::ListTuple2 => format!("[]Tuple2[{},{}]", g(&p[0]), g(&p[1])),
         Paradigm::ListTuple3 => format!("[]Tuple3[{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2])),
         Paradigm::ListTuple4 => format!("[]Tuple4[{},{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => format!("[]Tuple{}[{}]", p.len(), go_type_list(p)),
         Paradigm::MapTuple2 => format!("map[{}]Tuple2[{},{}]", g(&p[0]), g(&p[1]), g(&p[2])),
         Paradigm::MapTuple3 => format!("map[{}]Tuple3[{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])),
         Paradigm::MapTuple4 => format!("map[{}]Tuple4[{},{},{},{}]", g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3]), g(&p[4])),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => format!("map[{}]Tuple{}[{}]", g(&p[0]), p.len() - 1, go_type_list(&p[1..])),
         Paradigm::MapList => format!("map[{}][]{}", g(&p[0]), g(&p[1])),
         Paradigm::ListList => format!("[][]{}", g(&p[0])),
+        Paradigm::Array2 => format!("[][]{}", g(&p[0])),
         Paradigm::ListListList => format!("[][][]{}", g(&p[0])),
+        Paradigm::Array3 => format!("[][][]{}", g(&p[0])),
         Paradigm::ListMap => format!("[]map[{}]{}", g(&p[0]), g(&p[1])),
         Paradigm::MapMap => format!("map[{}]map[{}]{}", g(&p[0]), g(&p[1]), g(&p[2])),
         // 引用类型默认按 table ref 处理，存储 id；enum ref 由调用方根据被引用项 mode 改写
@@ -141,6 +148,14 @@ fn param_parse_fn(param: &TypeParam) -> &'static str {
     }
 }
 
+fn go_type_list(params: &[TypeParam]) -> String {
+    params.iter().map(go_param_type).collect::<Vec<_>>().join(",")
+}
+
+fn go_fn_list(params: &[TypeParam]) -> String {
+    params.iter().map(param_parse_fn).collect::<Vec<_>>().join(", ")
+}
+
 // 生成「raw 字符串 → Go 类型」的表达式
 // raw_var 是字符串变量名；sep_var 是 SepConfig 变量名
 fn parse_expr(raw_var: &str, t: &TblType, sep_var: &str) -> String {
@@ -162,9 +177,13 @@ fn parse_expr(raw_var: &str, t: &TblType, sep_var: &str) -> String {
             "ParseTuple4({}, {}.Tuple4, {}, {}, {}, {})",
             raw_var, sep_var, f(&p[0]), f(&p[1]), f(&p[2]), f(&p[3])
         ),
+        Paradigm::Tuple5 | Paradigm::Tuple6 => {
+            let n = p.len();
+            format!("ParseTuple{n}({raw}, {sep}.Tuple{n}, {fns})", raw=raw_var, sep=sep_var, fns=go_fn_list(p))
+        }
 
-        // ref 元素退化为 int → parseListInt32
-        Paradigm::List => match &p[0] {
+        // ref 元素退化为 int → parseListInt32；数组与 List 的 slice 解析完全一致。
+        Paradigm::List | Paradigm::Array => match &p[0] {
             TypeParam::Base(BaseType::Int) | TypeParam::Ref(_) => format!("parseListInt32({}, {}.List)", raw_var, sep_var),
             TypeParam::Base(BaseType::Long) => format!("parseListInt64({}, {}.List)", raw_var, sep_var),
             TypeParam::Base(BaseType::Float) => format!("parseListFloat32({}, {}.List)", raw_var, sep_var),
@@ -206,6 +225,12 @@ fn parse_expr(raw_var: &str, t: &TblType, sep_var: &str) -> String {
             ta=g(&p[0]), tb=g(&p[1]), tc=g(&p[2]), td=g(&p[3]),
             fa=f(&p[0]), fb=f(&p[1]), fc=f(&p[2]), fd=f(&p[3])
         ),
+        Paradigm::ListTuple5 | Paradigm::ListTuple6 => {
+            let n = p.len();
+            let types = go_type_list(p);
+            format!("ParseListItems({raw}, {sep}.ListTuple{n}List, func(s string) Tuple{n}[{types}] {{ return ParseTuple{n}(s, {sep}.ListTuple{n}Tuple, {fns}) }})",
+                raw=raw_var, sep=sep_var, fns=go_fn_list(p))
+        }
 
         Paradigm::MapTuple2 => format!(
             "ParseMap({raw}, {sep}.MapTuple2Kv, {sep}.MapTuple2Entry, {fk}, func(s string) Tuple2[{tb},{tc}] {{ return ParseTuple2(s, {sep}.MapTuple2Tuple, {fb}, {fc}) }})",
@@ -225,8 +250,14 @@ fn parse_expr(raw_var: &str, t: &TblType, sep_var: &str) -> String {
             tb=g(&p[1]), tc=g(&p[2]), td=g(&p[3]), te=g(&p[4]),
             fk=f(&p[0]), fb=f(&p[1]), fc=f(&p[2]), fd=f(&p[3]), fe=f(&p[4])
         ),
+        Paradigm::MapTuple5 | Paradigm::MapTuple6 => {
+            let n = p.len() - 1;
+            let types = go_type_list(&p[1..]);
+            format!("ParseMap({raw}, {sep}.MapTuple{n}Kv, {sep}.MapTuple{n}Entry, {fk}, func(s string) Tuple{n}[{types}] {{ return ParseTuple{n}(s, {sep}.MapTuple{n}Tuple, {fns}) }})",
+                raw=raw_var, sep=sep_var, fk=f(&p[0]), fns=go_fn_list(&p[1..]))
+        }
 
-        Paradigm::ListList => match &p[0] {
+        Paradigm::ListList | Paradigm::Array2 => match &p[0] {
             TypeParam::Base(BaseType::Int) | TypeParam::Ref(_) => format!(
                 "ParseListItems({raw}, {sep}.ListListList, func(s string) []int32 {{ return parseListInt32(s, {sep}.ListListItem) }})",
                 raw=raw_var, sep=sep_var
@@ -254,7 +285,7 @@ fn parse_expr(raw_var: &str, t: &TblType, sep_var: &str) -> String {
             TypeParam::Base(BaseType::Txt | BaseType::Date) => unreachable!("txt/date not allowed in ListList"),
         },
 
-        Paradigm::ListListList => match &p[0] {
+        Paradigm::ListListList | Paradigm::Array3 => match &p[0] {
             TypeParam::Base(BaseType::Int) => format!(
                 "ParseListItems({raw}, {sep}.ListListListOuter, func(s string) [][]int32 {{ return ParseListItems(s, {sep}.ListListListMiddle, func(s2 string) []int32 {{ return parseListInt32(s2, {sep}.ListListListItem) }}) }})",
                 raw=raw_var, sep=sep_var

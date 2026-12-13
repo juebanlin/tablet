@@ -213,15 +213,21 @@ pub enum Paradigm {
     Tuple2,
     Tuple3,
     Tuple4,
+    Tuple5,
+    Tuple6,
     List,
     Set,
     Map,
     ListTuple2,
     ListTuple3,
     ListTuple4,
+    ListTuple5,
+    ListTuple6,
     MapTuple2,
     MapTuple3,
     MapTuple4,
+    MapTuple5,
+    MapTuple6,
     MapList,
     /// 二维列表 `List<List<T>>`：外层用 List_List.list，内层用 List_List.item。
     ListList,
@@ -231,6 +237,12 @@ pub enum Paradigm {
     ListMap,
     /// 嵌套字典 `Map<K,Map<K2,V>>`：Map_Map.kv / entry / inner_kv / inner_entry。
     MapMap,
+    /// 一维原生数组 `T[]`：数据表示同 `List<T>`，客户端生成原生数组。
+    Array,
+    /// 二维原生数组 `T[][]`：数据表示同 `List<List<T>>`。
+    Array2,
+    /// 三维原生数组 `T[][][]`：数据表示同 `List<List<List<T>>>`。
+    Array3,
     /// 引用类型 @TableName / @EnumName，可独立一档，也可作为「特殊 int」进入复合类型参数位（@S24），存储为 int(id)
     Ref,
 }
@@ -238,21 +250,23 @@ pub enum Paradigm {
 impl Paradigm {
     pub fn all() -> &'static [Paradigm] {
         use Paradigm::*;
-        // 顺序即 UI 类型选择器的展示顺序：List 家族挨着放，Map 家族随后。
-        &[Base, Tuple2, Tuple3, Tuple4,
-          List, ListList, ListListList, ListMap, ListTuple2, ListTuple3, ListTuple4,
+        // 顺序即 UI 类型选择器的展示顺序：同形状的 List / 原生数组挨着放。
+        &[Base, Tuple2, Tuple3, Tuple4, Tuple5, Tuple6,
+          List, Array, ListList, Array2, ListListList, Array3, ListMap,
+          ListTuple2, ListTuple3, ListTuple4, ListTuple5, ListTuple6,
           Set, Map,
-          MapTuple2, MapTuple3, MapTuple4, MapList, MapMap,
+          MapTuple2, MapTuple3, MapTuple4, MapTuple5, MapTuple6, MapList, MapMap,
           Ref]
     }
 
     /// 仅数据范式（不含 Ref），UI 类型选择器「数据类型」tab 用
     pub fn all_data() -> &'static [Paradigm] {
         use Paradigm::*;
-        &[Base, Tuple2, Tuple3, Tuple4,
-          List, ListList, ListListList, ListMap, ListTuple2, ListTuple3, ListTuple4,
+        &[Base, Tuple2, Tuple3, Tuple4, Tuple5, Tuple6,
+          List, Array, ListList, Array2, ListListList, Array3, ListMap,
+          ListTuple2, ListTuple3, ListTuple4, ListTuple5, ListTuple6,
           Set, Map,
-          MapTuple2, MapTuple3, MapTuple4, MapList, MapMap]
+          MapTuple2, MapTuple3, MapTuple4, MapTuple5, MapTuple6, MapList, MapMap]
     }
 
     pub fn label(&self) -> &'static str {
@@ -261,20 +275,29 @@ impl Paradigm {
             Paradigm::Tuple2 => "Tuple2<_,_>",
             Paradigm::Tuple3 => "Tuple3<_,_,_>",
             Paradigm::Tuple4 => "Tuple4<_,_,_,_>",
+            Paradigm::Tuple5 => "Tuple5<_,_,_,_,_>",
+            Paradigm::Tuple6 => "Tuple6<_,_,_,_,_,_>",
             Paradigm::List => "List<_>",
             Paradigm::Set => "Set<_>",
             Paradigm::Map => "Map<_,_>",
             Paradigm::ListTuple2 => "List<Tuple2<_,_>>",
             Paradigm::ListTuple3 => "List<Tuple3<_,_,_>>",
             Paradigm::ListTuple4 => "List<Tuple4<_,_,_,_>>",
+            Paradigm::ListTuple5 => "List<Tuple5<_,_,_,_,_>>",
+            Paradigm::ListTuple6 => "List<Tuple6<_,_,_,_,_,_>>",
             Paradigm::MapTuple2 => "Map<_,Tuple2<_,_>>",
             Paradigm::MapTuple3 => "Map<_,Tuple3<_,_,_>>",
             Paradigm::MapTuple4 => "Map<_,Tuple4<_,_,_,_>>",
+            Paradigm::MapTuple5 => "Map<_,Tuple5<_,_,_,_,_>>",
+            Paradigm::MapTuple6 => "Map<_,Tuple6<_,_,_,_,_,_>>",
             Paradigm::MapList => "Map<_,List<_>>",
             Paradigm::ListList => "List<List<_>>",
             Paradigm::ListListList => "List<List<List<_>>>",
             Paradigm::ListMap => "List<Map<_,_>>",
             Paradigm::MapMap => "Map<_,Map<_,_>>",
+            Paradigm::Array => "_[]",
+            Paradigm::Array2 => "_[][]",
+            Paradigm::Array3 => "_[][][]",
             Paradigm::Ref => "引用 @Xxx",
         }
     }
@@ -285,18 +308,25 @@ impl Paradigm {
             Paradigm::Tuple2 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false)],
             Paradigm::Tuple3 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false)],
             Paradigm::Tuple4 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false)],
+            Paradigm::Tuple5 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false), ParamSlot::new("P5", false)],
+            Paradigm::Tuple6 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false), ParamSlot::new("P5", false), ParamSlot::new("P6", false)],
             Paradigm::List | Paradigm::Set => vec![ParamSlot::new("元素", false)],
             Paradigm::Map => vec![ParamSlot::new("K", true), ParamSlot::new("V", false)],
             Paradigm::ListTuple2 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false)],
             Paradigm::ListTuple3 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false)],
             Paradigm::ListTuple4 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false)],
+            Paradigm::ListTuple5 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false), ParamSlot::new("P5", false)],
+            Paradigm::ListTuple6 => vec![ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false), ParamSlot::new("P5", false), ParamSlot::new("P6", false)],
             Paradigm::MapTuple2 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false)],
             Paradigm::MapTuple3 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false)],
             Paradigm::MapTuple4 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false)],
+            Paradigm::MapTuple5 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false), ParamSlot::new("P5", false)],
+            Paradigm::MapTuple6 => vec![ParamSlot::new("K", true), ParamSlot::new("P1", false), ParamSlot::new("P2", false), ParamSlot::new("P3", false), ParamSlot::new("P4", false), ParamSlot::new("P5", false), ParamSlot::new("P6", false)],
             Paradigm::MapList => vec![ParamSlot::new("K", true), ParamSlot::new("元素", false)],
             Paradigm::ListList | Paradigm::ListListList => vec![ParamSlot::new("元素", false)],
             Paradigm::ListMap => vec![ParamSlot::new("K", true), ParamSlot::new("V", false)],
             Paradigm::MapMap => vec![ParamSlot::new("K", true), ParamSlot::new("K2", true), ParamSlot::new("V", false)],
+            Paradigm::Array | Paradigm::Array2 | Paradigm::Array3 => vec![ParamSlot::new("元素", false)],
             Paradigm::Ref => vec![],
         }
     }
@@ -333,11 +363,11 @@ impl TblType {
 
     pub fn parse(s: &str) -> Option<Self> {
         let tt = Self::parse_inner(s)?;
-        // txt 仅允许独立列；date 只额外允许作为三层列表的叶子（底层按 long 处理）。
+        // txt 仅允许独立列；date 只额外允许作为三层复合的叶子（底层按 long 处理）。
         if tt.paradigm != Paradigm::Base && tt.paradigm != Paradigm::Ref {
             let bad = tt.params.iter().any(|p| match p {
                 TypeParam::Base(BaseType::Txt) => true,
-                TypeParam::Base(BaseType::Date) => tt.paradigm != Paradigm::ListListList,
+                TypeParam::Base(BaseType::Date) => !matches!(tt.paradigm, Paradigm::ListListList | Paradigm::Array3),
                 _ => false,
             });
             if bad { return None; }
@@ -346,6 +376,18 @@ impl TblType {
     }
     fn parse_inner(s: &str) -> Option<Self> {
         let s = s.trim();
+        // 原生数组 `T[]` / `T[][]` / `T[][][]`：最多三层，叶子只能是基础标量或 @Ref。
+        // 必须放在最前面，否则 `@Hero[]` / `str[]` 会被其它分支吞掉或直接判非法。
+        if let Some((base, dims)) = split_array_suffix(s) {
+            let param = parse_type_param(base)?;
+            let paradigm = match dims {
+                1 => Paradigm::Array,
+                2 => Paradigm::Array2,
+                3 => Paradigm::Array3,
+                _ => return None,
+            };
+            return Some(TblType { paradigm, params: vec![param], ref_name: None });
+        }
         // 引用类型：@Xxx
         if let Some(name) = parse_ref_name(s) {
             return Some(TblType::new_ref(name));
@@ -365,6 +407,14 @@ impl TblType {
             let params = parse_type_params(inner)?;
             if params.len() == 4 { return Some(TblType { paradigm: Paradigm::Tuple4, params, ref_name: None }); }
         }
+        if let Some(inner) = strip_wrapper(s, "Tuple5<", ">") {
+            let params = parse_type_params(inner)?;
+            if params.len() == 5 { return Some(TblType { paradigm: Paradigm::Tuple5, params, ref_name: None }); }
+        }
+        if let Some(inner) = strip_wrapper(s, "Tuple6<", ">") {
+            let params = parse_type_params(inner)?;
+            if params.len() == 6 { return Some(TblType { paradigm: Paradigm::Tuple6, params, ref_name: None }); }
+        }
         if let Some(inner) = strip_wrapper(s, "Set<", ">") {
             let param = parse_type_param(inner)?;
             return Some(TblType { paradigm: Paradigm::Set, params: vec![param], ref_name: None });
@@ -380,6 +430,14 @@ impl TblType {
         if let Some(inner) = strip_wrapper(s, "List<Tuple4<", ">>") {
             let params = parse_type_params(inner)?;
             if params.len() == 4 { return Some(TblType { paradigm: Paradigm::ListTuple4, params, ref_name: None }); }
+        }
+        if let Some(inner) = strip_wrapper(s, "List<Tuple5<", ">>") {
+            let params = parse_type_params(inner)?;
+            if params.len() == 5 { return Some(TblType { paradigm: Paradigm::ListTuple5, params, ref_name: None }); }
+        }
+        if let Some(inner) = strip_wrapper(s, "List<Tuple6<", ">>") {
+            let params = parse_type_params(inner)?;
+            if params.len() == 6 { return Some(TblType { paradigm: Paradigm::ListTuple6, params, ref_name: None }); }
         }
         // 三层列表必须放在二维与通用 List<> 之前；叶子只允许基础标量。
         if let Some(inner) = strip_wrapper(s, "List<List<List<", ">>>") {
@@ -425,6 +483,16 @@ impl TblType {
                     params.extend(parse_type_params(t_inner)?);
                     if params.len() == 5 { return Some(TblType { paradigm: Paradigm::MapTuple4, params, ref_name: None }); }
                 }
+                if let Some(t_inner) = strip_wrapper(&val_str, "Tuple5<", ">") {
+                    let mut params = vec![key.clone()];
+                    params.extend(parse_type_params(t_inner)?);
+                    if params.len() == 6 { return Some(TblType { paradigm: Paradigm::MapTuple5, params, ref_name: None }); }
+                }
+                if let Some(t_inner) = strip_wrapper(&val_str, "Tuple6<", ">") {
+                    let mut params = vec![key.clone()];
+                    params.extend(parse_type_params(t_inner)?);
+                    if params.len() == 7 { return Some(TblType { paradigm: Paradigm::MapTuple6, params, ref_name: None }); }
+                }
                 if let Some(l_inner) = strip_wrapper(&val_str, "List<", ">") {
                     let elem = parse_type_param(l_inner)?;
                     return Some(TblType { paradigm: Paradigm::MapList, params: vec![key.clone(), elem], ref_name: None });
@@ -465,20 +533,29 @@ impl TblType {
             Paradigm::Tuple2 => format!("Tuple2<{},{}>", p[0], p[1]),
             Paradigm::Tuple3 => format!("Tuple3<{},{},{}>", p[0], p[1], p[2]),
             Paradigm::Tuple4 => format!("Tuple4<{},{},{},{}>", p[0], p[1], p[2], p[3]),
+            Paradigm::Tuple5 => format!("Tuple5<{},{},{},{},{}>", p[0], p[1], p[2], p[3], p[4]),
+            Paradigm::Tuple6 => format!("Tuple6<{},{},{},{},{},{}>", p[0], p[1], p[2], p[3], p[4], p[5]),
             Paradigm::List => format!("List<{}>", p[0]),
             Paradigm::Set => format!("Set<{}>", p[0]),
             Paradigm::Map => format!("Map<{},{}>", p[0], p[1]),
             Paradigm::ListTuple2 => format!("List<Tuple2<{},{}>>", p[0], p[1]),
             Paradigm::ListTuple3 => format!("List<Tuple3<{},{},{}>>", p[0], p[1], p[2]),
             Paradigm::ListTuple4 => format!("List<Tuple4<{},{},{},{}>>", p[0], p[1], p[2], p[3]),
+            Paradigm::ListTuple5 => format!("List<Tuple5<{},{},{},{},{}>>", p[0], p[1], p[2], p[3], p[4]),
+            Paradigm::ListTuple6 => format!("List<Tuple6<{},{},{},{},{},{}>>", p[0], p[1], p[2], p[3], p[4], p[5]),
             Paradigm::MapTuple2 => format!("Map<{},Tuple2<{},{}>>", p[0], p[1], p[2]),
             Paradigm::MapTuple3 => format!("Map<{},Tuple3<{},{},{}>>", p[0], p[1], p[2], p[3]),
             Paradigm::MapTuple4 => format!("Map<{},Tuple4<{},{},{},{}>>", p[0], p[1], p[2], p[3], p[4]),
+            Paradigm::MapTuple5 => format!("Map<{},Tuple5<{},{},{},{},{}>>", p[0], p[1], p[2], p[3], p[4], p[5]),
+            Paradigm::MapTuple6 => format!("Map<{},Tuple6<{},{},{},{},{},{}>>", p[0], p[1], p[2], p[3], p[4], p[5], p[6]),
             Paradigm::MapList => format!("Map<{},List<{}>>", p[0], p[1]),
             Paradigm::ListList => format!("List<List<{}>>", p[0]),
             Paradigm::ListListList => format!("List<List<List<{}>>>", p[0]),
             Paradigm::ListMap => format!("List<Map<{},{}>>", p[0], p[1]),
             Paradigm::MapMap => format!("Map<{},Map<{},{}>>", p[0], p[1], p[2]),
+            Paradigm::Array => format!("{}[]", p[0]),
+            Paradigm::Array2 => format!("{}[][]", p[0]),
+            Paradigm::Array3 => format!("{}[][][]", p[0]),
             Paradigm::Ref => format!("@{}", self.ref_name.as_deref().unwrap_or("")),
         }
     }
@@ -491,6 +568,13 @@ impl TblType {
                 TypeParam::Ref(_) => BaseType::Int.java_boxed().to_string(), // Integer
             }
         };
+        // 原生数组用基本类型（int[] 而不是 Integer[]），避免装箱与多一层对象。
+        let ja = |param: &TypeParam| -> String {
+            match param {
+                TypeParam::Base(bt) => bt.java_type().to_string(),
+                TypeParam::Ref(_) => BaseType::Int.java_type().to_string(), // int
+            }
+        };
         match &self.paradigm {
             Paradigm::Base => match &p[0] {
                 TypeParam::Base(bt) => bt.java_type().to_string(),
@@ -499,20 +583,29 @@ impl TblType {
             Paradigm::Tuple2 => format!("Tuple2<{},{}>", j(&p[0]), j(&p[1])),
             Paradigm::Tuple3 => format!("Tuple3<{},{},{}>", j(&p[0]), j(&p[1]), j(&p[2])),
             Paradigm::Tuple4 => format!("Tuple4<{},{},{},{}>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3])),
+            Paradigm::Tuple5 => format!("Tuple5<{},{},{},{},{}>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4])),
+            Paradigm::Tuple6 => format!("Tuple6<{},{},{},{},{},{}>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4]), j(&p[5])),
             Paradigm::List => format!("List<{}>", j(&p[0])),
             Paradigm::Set => format!("Set<{}>", j(&p[0])),
             Paradigm::Map => format!("Map<{},{}>", j(&p[0]), j(&p[1])),
             Paradigm::ListTuple2 => format!("List<Tuple2<{},{}>>", j(&p[0]), j(&p[1])),
             Paradigm::ListTuple3 => format!("List<Tuple3<{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2])),
             Paradigm::ListTuple4 => format!("List<Tuple4<{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3])),
+            Paradigm::ListTuple5 => format!("List<Tuple5<{},{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4])),
+            Paradigm::ListTuple6 => format!("List<Tuple6<{},{},{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4]), j(&p[5])),
             Paradigm::MapTuple2 => format!("Map<{},Tuple2<{},{}>>", j(&p[0]), j(&p[1]), j(&p[2])),
             Paradigm::MapTuple3 => format!("Map<{},Tuple3<{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3])),
             Paradigm::MapTuple4 => format!("Map<{},Tuple4<{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4])),
+            Paradigm::MapTuple5 => format!("Map<{},Tuple5<{},{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4]), j(&p[5])),
+            Paradigm::MapTuple6 => format!("Map<{},Tuple6<{},{},{},{},{},{}>>", j(&p[0]), j(&p[1]), j(&p[2]), j(&p[3]), j(&p[4]), j(&p[5]), j(&p[6])),
             Paradigm::MapList => format!("Map<{},List<{}>>", j(&p[0]), j(&p[1])),
             Paradigm::ListList => format!("List<List<{}>>", j(&p[0])),
             Paradigm::ListListList => format!("List<List<List<{}>>>", j(&p[0])),
             Paradigm::ListMap => format!("List<Map<{},{}>>", j(&p[0]), j(&p[1])),
             Paradigm::MapMap => format!("Map<{},Map<{},{}>>", j(&p[0]), j(&p[1]), j(&p[2])),
+            Paradigm::Array => format!("{}[]", ja(&p[0])),
+            Paradigm::Array2 => format!("{}[][]", ja(&p[0])),
+            Paradigm::Array3 => format!("{}[][][]", ja(&p[0])),
             // 默认按 table ref 处理 → int；enum ref 由导出层根据被引用项 mode 改为 XxxEnum
             Paradigm::Ref => "int".to_string(),
         }
@@ -531,20 +624,30 @@ impl TblType {
             Paradigm::Tuple2 => format!("[2]{}", g(&p[0])),
             Paradigm::Tuple3 => format!("[3]{}", g(&p[0])),
             Paradigm::Tuple4 => format!("[4]{}", g(&p[0])),
+            Paradigm::Tuple5 => format!("[5]{}", g(&p[0])),
+            Paradigm::Tuple6 => format!("[6]{}", g(&p[0])),
             Paradigm::List => format!("[]{}", g(&p[0])),
             Paradigm::Set => format!("map[{}]struct{{}}", g(&p[0])),
             Paradigm::Map => format!("map[{}]{}", g(&p[0]), g(&p[1])),
             Paradigm::ListTuple2 => format!("[][2]{}", g(&p[0])),
             Paradigm::ListTuple3 => format!("[][3]{}", g(&p[0])),
             Paradigm::ListTuple4 => format!("[][4]{}", g(&p[0])),
+            Paradigm::ListTuple5 => format!("[][5]{}", g(&p[0])),
+            Paradigm::ListTuple6 => format!("[][6]{}", g(&p[0])),
             Paradigm::MapTuple2 => format!("map[{}][2]{}", g(&p[0]), g(&p[1])),
             Paradigm::MapTuple3 => format!("map[{}][3]{}", g(&p[0]), g(&p[1])),
             Paradigm::MapTuple4 => format!("map[{}][4]{}", g(&p[0]), g(&p[1])),
+            Paradigm::MapTuple5 => format!("map[{}][5]{}", g(&p[0]), g(&p[1])),
+            Paradigm::MapTuple6 => format!("map[{}][6]{}", g(&p[0]), g(&p[1])),
             Paradigm::MapList => format!("map[{}][]{}", g(&p[0]), g(&p[1])),
             Paradigm::ListList => format!("[][]{}", g(&p[0])),
             Paradigm::ListListList => format!("[][][]{}", g(&p[0])),
             Paradigm::ListMap => format!("[]map[{}]{}", g(&p[0]), g(&p[1])),
             Paradigm::MapMap => format!("map[{}]map[{}]{}", g(&p[0]), g(&p[1]), g(&p[2])),
+            // Go 的 List 与原生数组都是 slice，生成结果一致。
+            Paradigm::Array => format!("[]{}", g(&p[0])),
+            Paradigm::Array2 => format!("[][]{}", g(&p[0])),
+            Paradigm::Array3 => format!("[][][]{}", g(&p[0])),
             Paradigm::Ref => "int32".to_string(),
         }
     }
@@ -559,18 +662,21 @@ impl TblType {
         let p = &self.params;
         match &self.paradigm {
             Paradigm::Base => lua(&p[0]),
-            Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4 => "{p1, p2, ...}".to_string(),
-            Paradigm::List => format!("{{{}, ...}}", lua(&p[0])),
+            Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4
+            | Paradigm::Tuple5 | Paradigm::Tuple6 => "{p1, p2, ...}".to_string(),
+            Paradigm::List | Paradigm::Array => format!("{{{}, ...}}", lua(&p[0])),
             Paradigm::Set => "{[v]=true, ...}".to_string(),
             Paradigm::Map => format!("{{k={}, ...}}", lua(&p[1])),
-            Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4 => "{{...}, {...}}".to_string(),
-            Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4 => "{k={...}, ...}".to_string(),
+            Paradigm::ListTuple2 | Paradigm::ListTuple3 | Paradigm::ListTuple4
+            | Paradigm::ListTuple5 | Paradigm::ListTuple6 => "{{...}, {...}}".to_string(),
+            Paradigm::MapTuple2 | Paradigm::MapTuple3 | Paradigm::MapTuple4
+            | Paradigm::MapTuple5 | Paradigm::MapTuple6 => "{k={...}, ...}".to_string(),
             Paradigm::MapList => format!("{{k={{{}, ...}}}}", lua(&p[1])),
-            Paradigm::ListList => {
+            Paradigm::ListList | Paradigm::Array2 => {
                 let inner = format!("{{{}, ...}}", lua(&p[0]));
                 format!("{{{}, ...}}", inner)
             }
-            Paradigm::ListListList => {
+            Paradigm::ListListList | Paradigm::Array3 => {
                 let leaf = format!("{{{}, ...}}", lua(&p[0]));
                 format!("{{{{{}, ...}}, ...}}", leaf)
             }
@@ -614,12 +720,22 @@ impl TblType {
                 TypeParam::Ref(_) => if random { BaseType::Int.rand_key() } else { BaseType::Int.example_key_n(idx).to_string() },
             }
         };
+        // 一元组的重复拼接（Tuple5/6 家族用）：offset 让第 2 个元组取不同的示例值。
+        let vj = |params: &[TypeParam], sep: &str, offset: usize| -> String {
+            params.iter().enumerate()
+                .map(|(i, param)| v(param, i + offset))
+                .collect::<Vec<_>>()
+                .join(sep)
+        };
         match &self.paradigm {
             Paradigm::Base => v(&p[0], 0),
             Paradigm::Tuple2 => format!("{}{}{}", v(&p[0], 0), sep.tuple2, v(&p[1], 0)),
             Paradigm::Tuple3 => format!("{}{}{}{}{}", v(&p[0], 0), sep.tuple3, v(&p[1], 0), sep.tuple3, v(&p[2], 0)),
             Paradigm::Tuple4 => format!("{}{}{}{}{}{}{}", v(&p[0], 0), sep.tuple4, v(&p[1], 0), sep.tuple4, v(&p[2], 0), sep.tuple4, v(&p[3], 0)),
+            Paradigm::Tuple5 => vj(&p[0..5], &sep.tuple5, 0),
+            Paradigm::Tuple6 => vj(&p[0..6], &sep.tuple6, 0),
             Paradigm::List => format!("{}{}{}{}{}", v(&p[0], 0), sep.list, v(&p[0], 1), sep.list, v(&p[0], 2)),
+            Paradigm::Array => format!("{}{}{}{}{}", v(&p[0], 0), sep.list, v(&p[0], 1), sep.list, v(&p[0], 2)),
             Paradigm::Set => format!("{}{}{}{}{}", v(&p[0], 0), sep.set, v(&p[0], 1), sep.set, v(&p[0], 2)),
             Paradigm::Map => format!("{}{}{}{}{}{}{}",
                 k(&p[0], 0), sep.map.kv, v(&p[1], 0), sep.map.entry,
@@ -633,6 +749,12 @@ impl TblType {
             Paradigm::ListTuple4 => format!("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
                 v(&p[0], 0), sep.list_tuple4.tuple, v(&p[1], 0), sep.list_tuple4.tuple, v(&p[2], 0), sep.list_tuple4.tuple, v(&p[3], 0), sep.list_tuple4.list,
                 v(&p[0], 1), sep.list_tuple4.tuple, v(&p[1], 1), sep.list_tuple4.tuple, v(&p[2], 1), sep.list_tuple4.tuple, v(&p[3], 1)),
+            Paradigm::ListTuple5 => format!("{}{}{}",
+                vj(&p[0..5], &sep.list_tuple5.tuple, 0), sep.list_tuple5.list,
+                vj(&p[0..5], &sep.list_tuple5.tuple, 1)),
+            Paradigm::ListTuple6 => format!("{}{}{}",
+                vj(&p[0..6], &sep.list_tuple6.tuple, 0), sep.list_tuple6.list,
+                vj(&p[0..6], &sep.list_tuple6.tuple, 1)),
             Paradigm::MapTuple2 => format!("{}{}{}{}{}{}{}{}{}{}{}",
                 k(&p[0], 0), sep.map_tuple2.kv, v(&p[1], 0), sep.map_tuple2.tuple, v(&p[2], 0), sep.map_tuple2.entry,
                 k(&p[0], 1), sep.map_tuple2.kv, v(&p[1], 1), sep.map_tuple2.tuple, v(&p[2], 1)),
@@ -642,13 +764,27 @@ impl TblType {
             Paradigm::MapTuple4 => format!("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
                 k(&p[0], 0), sep.map_tuple4.kv, v(&p[1], 0), sep.map_tuple4.tuple, v(&p[2], 0), sep.map_tuple4.tuple, v(&p[3], 0), sep.map_tuple4.tuple, v(&p[4], 0), sep.map_tuple4.entry,
                 k(&p[0], 1), sep.map_tuple4.kv, v(&p[1], 1), sep.map_tuple4.tuple, v(&p[2], 1), sep.map_tuple4.tuple, v(&p[3], 1), sep.map_tuple4.tuple, v(&p[4], 1)),
+            Paradigm::MapTuple5 => format!("{}{}{}{}{}{}{}",
+                k(&p[0], 0), sep.map_tuple5.kv, vj(&p[1..6], &sep.map_tuple5.tuple, 0), sep.map_tuple5.entry,
+                k(&p[0], 1), sep.map_tuple5.kv, vj(&p[1..6], &sep.map_tuple5.tuple, 1)),
+            Paradigm::MapTuple6 => format!("{}{}{}{}{}{}{}",
+                k(&p[0], 0), sep.map_tuple6.kv, vj(&p[1..7], &sep.map_tuple6.tuple, 0), sep.map_tuple6.entry,
+                k(&p[0], 1), sep.map_tuple6.kv, vj(&p[1..7], &sep.map_tuple6.tuple, 1)),
             Paradigm::MapList => format!("{}{}{}{}{}{}{}{}{}{}{}",
                 k(&p[0], 0), sep.map_list.kv, v(&p[1], 0), sep.map_list.item, v(&p[1], 1), sep.map_list.item, v(&p[1], 2), sep.map_list.entry,
                 k(&p[0], 1), sep.map_list.kv, v(&p[1], 0)),
             Paradigm::ListList => format!("{}{}{}{}{}{}{}",
                 v(&p[0], 0), sep.list_list.item, v(&p[0], 1), sep.list_list.list,
                 v(&p[0], 2), sep.list_list.item, v(&p[0], 3)),
+            Paradigm::Array2 => format!("{}{}{}{}{}{}{}",
+                v(&p[0], 0), sep.list_list.item, v(&p[0], 1), sep.list_list.list,
+                v(&p[0], 2), sep.list_list.item, v(&p[0], 3)),
             Paradigm::ListListList => format!("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+                v(&p[0], 0), sep.list_list_list.item, v(&p[0], 1), sep.list_list_list.middle,
+                v(&p[0], 2), sep.list_list_list.item, v(&p[0], 3), sep.list_list_list.list,
+                v(&p[0], 4), sep.list_list_list.item, v(&p[0], 5), sep.list_list_list.middle,
+                v(&p[0], 6), sep.list_list_list.item, v(&p[0], 7)),
+            Paradigm::Array3 => format!("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
                 v(&p[0], 0), sep.list_list_list.item, v(&p[0], 1), sep.list_list_list.middle,
                 v(&p[0], 2), sep.list_list_list.item, v(&p[0], 3), sep.list_list_list.list,
                 v(&p[0], 4), sep.list_list_list.item, v(&p[0], 5), sep.list_list_list.middle,
@@ -684,18 +820,30 @@ impl TblType {
             Paradigm::Tuple2 => validate_tuple(value, &p[0..2], &sep.tuple2),
             Paradigm::Tuple3 => validate_tuple(value, &p[0..3], &sep.tuple3),
             Paradigm::Tuple4 => validate_tuple(value, &p[0..4], &sep.tuple4),
+            Paradigm::Tuple5 => validate_tuple(value, &p[0..5], &sep.tuple5),
+            Paradigm::Tuple6 => validate_tuple(value, &p[0..6], &sep.tuple6),
             Paradigm::List => validate_list(value, &p[0], &sep.list),
+            Paradigm::Array => validate_list(value, &p[0], &sep.list),
             Paradigm::Set => validate_list(value, &p[0], &sep.set),
             Paradigm::Map => validate_map(value, &p[0], &p[1], &sep.map.entry, &sep.map.kv),
             Paradigm::ListTuple2 => validate_list_tuple(value, &p[0..2], &sep.list_tuple2.list, &sep.list_tuple2.tuple),
             Paradigm::ListTuple3 => validate_list_tuple(value, &p[0..3], &sep.list_tuple3.list, &sep.list_tuple3.tuple),
             Paradigm::ListTuple4 => validate_list_tuple(value, &p[0..4], &sep.list_tuple4.list, &sep.list_tuple4.tuple),
+            Paradigm::ListTuple5 => validate_list_tuple(value, &p[0..5], &sep.list_tuple5.list, &sep.list_tuple5.tuple),
+            Paradigm::ListTuple6 => validate_list_tuple(value, &p[0..6], &sep.list_tuple6.list, &sep.list_tuple6.tuple),
             Paradigm::MapTuple2 => validate_map_tuple(value, &p[0], &p[1..3], &sep.map_tuple2.entry, &sep.map_tuple2.kv, &sep.map_tuple2.tuple),
             Paradigm::MapTuple3 => validate_map_tuple(value, &p[0], &p[1..4], &sep.map_tuple3.entry, &sep.map_tuple3.kv, &sep.map_tuple3.tuple),
             Paradigm::MapTuple4 => validate_map_tuple(value, &p[0], &p[1..5], &sep.map_tuple4.entry, &sep.map_tuple4.kv, &sep.map_tuple4.tuple),
+            Paradigm::MapTuple5 => validate_map_tuple(value, &p[0], &p[1..6], &sep.map_tuple5.entry, &sep.map_tuple5.kv, &sep.map_tuple5.tuple),
+            Paradigm::MapTuple6 => validate_map_tuple(value, &p[0], &p[1..7], &sep.map_tuple6.entry, &sep.map_tuple6.kv, &sep.map_tuple6.tuple),
             Paradigm::MapList => validate_map_list(value, &p[0], &p[1], &sep.map_list.entry, &sep.map_list.kv, &sep.map_list.item),
             Paradigm::ListList => validate_list_list(value, &p[0], &sep.list_list.list, &sep.list_list.item),
+            Paradigm::Array2 => validate_list_list(value, &p[0], &sep.list_list.list, &sep.list_list.item),
             Paradigm::ListListList => validate_list_list_list(
+                value, &p[0],
+                &sep.list_list_list.list, &sep.list_list_list.middle, &sep.list_list_list.item,
+            ),
+            Paradigm::Array3 => validate_list_list_list(
                 value, &p[0],
                 &sep.list_list_list.list, &sep.list_list_list.middle, &sep.list_list_list.item,
             ),
@@ -733,13 +881,16 @@ impl TblType {
                     if !t.is_empty() { out.push((name.clone(), t)); }
                 }
             }
-            Paradigm::List => for part in value.split(&sep.list) { push_ref(&mut out, &p[0], part); },
+            Paradigm::List | Paradigm::Array => for part in value.split(&sep.list) { push_ref(&mut out, &p[0], part); },
             Paradigm::Set => for part in value.split(&sep.set) { push_ref(&mut out, &p[0], part); },
-            Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4 => {
+            Paradigm::Tuple2 | Paradigm::Tuple3 | Paradigm::Tuple4
+            | Paradigm::Tuple5 | Paradigm::Tuple6 => {
                 let tuple_sep = match &self.paradigm {
                     Paradigm::Tuple2 => &sep.tuple2,
                     Paradigm::Tuple3 => &sep.tuple3,
-                    _ => &sep.tuple4,
+                    Paradigm::Tuple4 => &sep.tuple4,
+                    Paradigm::Tuple5 => &sep.tuple5,
+                    _ => &sep.tuple6,
                 };
                 let parts: Vec<&str> = value.split(tuple_sep).collect();
                 for (i, param) in p.iter().enumerate() {
@@ -758,15 +909,19 @@ impl TblType {
             Paradigm::ListTuple2 => ref_elements_tuple_list(value, &p[0..2], &sep.list_tuple2.list, &sep.list_tuple2.tuple, &mut out),
             Paradigm::ListTuple3 => ref_elements_tuple_list(value, &p[0..3], &sep.list_tuple3.list, &sep.list_tuple3.tuple, &mut out),
             Paradigm::ListTuple4 => ref_elements_tuple_list(value, &p[0..4], &sep.list_tuple4.list, &sep.list_tuple4.tuple, &mut out),
+            Paradigm::ListTuple5 => ref_elements_tuple_list(value, &p[0..5], &sep.list_tuple5.list, &sep.list_tuple5.tuple, &mut out),
+            Paradigm::ListTuple6 => ref_elements_tuple_list(value, &p[0..6], &sep.list_tuple6.list, &sep.list_tuple6.tuple, &mut out),
             Paradigm::MapTuple2 => ref_elements_map_tuple(value, &p[0], &p[1..3], &sep.map_tuple2.entry, &sep.map_tuple2.kv, &sep.map_tuple2.tuple, &mut out),
             Paradigm::MapTuple3 => ref_elements_map_tuple(value, &p[0], &p[1..4], &sep.map_tuple3.entry, &sep.map_tuple3.kv, &sep.map_tuple3.tuple, &mut out),
             Paradigm::MapTuple4 => ref_elements_map_tuple(value, &p[0], &p[1..5], &sep.map_tuple4.entry, &sep.map_tuple4.kv, &sep.map_tuple4.tuple, &mut out),
-            Paradigm::ListList => {
+            Paradigm::MapTuple5 => ref_elements_map_tuple(value, &p[0], &p[1..6], &sep.map_tuple5.entry, &sep.map_tuple5.kv, &sep.map_tuple5.tuple, &mut out),
+            Paradigm::MapTuple6 => ref_elements_map_tuple(value, &p[0], &p[1..7], &sep.map_tuple6.entry, &sep.map_tuple6.kv, &sep.map_tuple6.tuple, &mut out),
+            Paradigm::ListList | Paradigm::Array2 => {
                 for outer in value.split(&sep.list_list.list) {
                     for item in outer.split(&sep.list_list.item) { push_ref(&mut out, &p[0], item); }
                 }
             }
-            Paradigm::ListListList => {
+            Paradigm::ListListList | Paradigm::Array3 => {
                 for block in value.split(&sep.list_list_list.list) {
                     for row in block.split(&sep.list_list_list.middle) {
                         for item in row.split(&sep.list_list_list.item) {
@@ -1077,6 +1232,10 @@ pub struct SeparatorsSection {
     pub tuple3: String,
     #[serde(default = "default_comma")]
     pub tuple4: String,
+    #[serde(default = "default_comma")]
+    pub tuple5: String,
+    #[serde(default = "default_comma")]
+    pub tuple6: String,
     #[serde(default = "default_semicolon")]
     pub list: String,
     #[serde(default = "default_semicolon")]
@@ -1094,12 +1253,20 @@ pub struct SeparatorsSection {
     pub list_tuple3: ListTupleSep,
     #[serde(default, rename = "List_Tuple4")]
     pub list_tuple4: ListTupleSep,
+    #[serde(default, rename = "List_Tuple5")]
+    pub list_tuple5: ListTupleSep,
+    #[serde(default, rename = "List_Tuple6")]
+    pub list_tuple6: ListTupleSep,
     #[serde(default, rename = "Map_Tuple2")]
     pub map_tuple2: MapTupleSep,
     #[serde(default, rename = "Map_Tuple3")]
     pub map_tuple3: MapTupleSep,
     #[serde(default, rename = "Map_Tuple4")]
     pub map_tuple4: MapTupleSep,
+    #[serde(default, rename = "Map_Tuple5")]
+    pub map_tuple5: MapTupleSep,
+    #[serde(default, rename = "Map_Tuple6")]
+    pub map_tuple6: MapTupleSep,
     #[serde(default, rename = "Map_List")]
     pub map_list: MapListSep,
     #[serde(default, rename = "List_List")]
@@ -1227,12 +1394,17 @@ impl Default for SeparatorsSection {
     fn default() -> Self {
         Self {
             tuple2: default_comma(), tuple3: default_comma(), tuple4: default_comma(),
+            tuple5: default_comma(), tuple6: default_comma(),
             list: default_semicolon(), set: default_semicolon(),
             struct_field: default_comma(),
             list_struct: ListStructSep::default(),
             map: MapSep::default(),
-            list_tuple2: ListTupleSep::default(), list_tuple3: ListTupleSep::default(), list_tuple4: ListTupleSep::default(),
-            map_tuple2: MapTupleSep::default(), map_tuple3: MapTupleSep::default(), map_tuple4: MapTupleSep::default(),
+            list_tuple2: ListTupleSep::default(), list_tuple3: ListTupleSep::default(),
+            list_tuple4: ListTupleSep::default(), list_tuple5: ListTupleSep::default(),
+            list_tuple6: ListTupleSep::default(),
+            map_tuple2: MapTupleSep::default(), map_tuple3: MapTupleSep::default(),
+            map_tuple4: MapTupleSep::default(), map_tuple5: MapTupleSep::default(),
+            map_tuple6: MapTupleSep::default(),
             map_list: MapListSep::default(),
             list_list: ListListSep::default(),
             list_list_list: List3Sep::default(),
@@ -1244,7 +1416,7 @@ impl Default for SeparatorsSection {
 
 // --- SepKey ---
 
-/// 40 项分隔符 leaf 的强类型枚举。新增 / 删除分隔符 = 改这一处 + 全部 match 编译期报错。
+/// 52 项分隔符 leaf 的强类型枚举。新增 / 删除分隔符 = 改这一处 + 全部 match 编译期报错。
 ///
 /// 两套 wire 格式：
 /// - `as_directive_key()` —— PascalCase 点路径（`Tuple2` / `Map.kv` / `List_Tuple2.tuple`），用于 `.tblschema` 的 `# @sep` 行
@@ -1253,15 +1425,19 @@ impl Default for SeparatorsSection {
 /// 二者都是磁盘格式，**不能改**。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SepKey {
-    Tuple2, Tuple3, Tuple4,
+    Tuple2, Tuple3, Tuple4, Tuple5, Tuple6,
     List, Set, StructField, ListStructList, ListStructField,
     MapKv, MapEntry,
     ListTuple2Tuple, ListTuple2List,
     ListTuple3Tuple, ListTuple3List,
     ListTuple4Tuple, ListTuple4List,
+    ListTuple5Tuple, ListTuple5List,
+    ListTuple6Tuple, ListTuple6List,
     MapTuple2Kv, MapTuple2Tuple, MapTuple2Entry,
     MapTuple3Kv, MapTuple3Tuple, MapTuple3Entry,
     MapTuple4Kv, MapTuple4Tuple, MapTuple4Entry,
+    MapTuple5Kv, MapTuple5Tuple, MapTuple5Entry,
+    MapTuple6Kv, MapTuple6Tuple, MapTuple6Entry,
     MapListKv, MapListItem, MapListEntry,
     ListListList, ListListItem,
     List3Outer, List3Middle, List3Item,
@@ -1270,17 +1446,21 @@ pub enum SepKey {
 }
 
 impl SepKey {
-    /// 全部 40 项；JSON / XML 输出按本顺序遍历。
-    pub const ALL: [SepKey; 40] = [
+    /// 全部 52 项；JSON / XML 输出按本顺序遍历。
+    pub const ALL: [SepKey; 52] = [
         SepKey::List, SepKey::Set, SepKey::StructField, SepKey::ListStructList, SepKey::ListStructField,
-        SepKey::Tuple2, SepKey::Tuple3, SepKey::Tuple4,
+        SepKey::Tuple2, SepKey::Tuple3, SepKey::Tuple4, SepKey::Tuple5, SepKey::Tuple6,
         SepKey::MapKv, SepKey::MapEntry,
         SepKey::ListTuple2Tuple, SepKey::ListTuple2List,
         SepKey::ListTuple3Tuple, SepKey::ListTuple3List,
         SepKey::ListTuple4Tuple, SepKey::ListTuple4List,
+        SepKey::ListTuple5Tuple, SepKey::ListTuple5List,
+        SepKey::ListTuple6Tuple, SepKey::ListTuple6List,
         SepKey::MapTuple2Kv, SepKey::MapTuple2Tuple, SepKey::MapTuple2Entry,
         SepKey::MapTuple3Kv, SepKey::MapTuple3Tuple, SepKey::MapTuple3Entry,
         SepKey::MapTuple4Kv, SepKey::MapTuple4Tuple, SepKey::MapTuple4Entry,
+        SepKey::MapTuple5Kv, SepKey::MapTuple5Tuple, SepKey::MapTuple5Entry,
+        SepKey::MapTuple6Kv, SepKey::MapTuple6Tuple, SepKey::MapTuple6Entry,
         SepKey::MapListKv, SepKey::MapListItem, SepKey::MapListEntry,
         SepKey::ListListList, SepKey::ListListItem,
         SepKey::List3Outer, SepKey::List3Middle, SepKey::List3Item,
@@ -1294,6 +1474,8 @@ impl SepKey {
             SepKey::Tuple2 => "Tuple2",
             SepKey::Tuple3 => "Tuple3",
             SepKey::Tuple4 => "Tuple4",
+            SepKey::Tuple5 => "Tuple5",
+            SepKey::Tuple6 => "Tuple6",
             SepKey::List => "List",
             SepKey::Set => "Set",
             SepKey::StructField => "Struct.field",
@@ -1307,6 +1489,10 @@ impl SepKey {
             SepKey::ListTuple3List => "List_Tuple3.list",
             SepKey::ListTuple4Tuple => "List_Tuple4.tuple",
             SepKey::ListTuple4List => "List_Tuple4.list",
+            SepKey::ListTuple5Tuple => "List_Tuple5.tuple",
+            SepKey::ListTuple5List => "List_Tuple5.list",
+            SepKey::ListTuple6Tuple => "List_Tuple6.tuple",
+            SepKey::ListTuple6List => "List_Tuple6.list",
             SepKey::MapTuple2Kv => "Map_Tuple2.kv",
             SepKey::MapTuple2Tuple => "Map_Tuple2.tuple",
             SepKey::MapTuple2Entry => "Map_Tuple2.entry",
@@ -1316,6 +1502,12 @@ impl SepKey {
             SepKey::MapTuple4Kv => "Map_Tuple4.kv",
             SepKey::MapTuple4Tuple => "Map_Tuple4.tuple",
             SepKey::MapTuple4Entry => "Map_Tuple4.entry",
+            SepKey::MapTuple5Kv => "Map_Tuple5.kv",
+            SepKey::MapTuple5Tuple => "Map_Tuple5.tuple",
+            SepKey::MapTuple5Entry => "Map_Tuple5.entry",
+            SepKey::MapTuple6Kv => "Map_Tuple6.kv",
+            SepKey::MapTuple6Tuple => "Map_Tuple6.tuple",
+            SepKey::MapTuple6Entry => "Map_Tuple6.entry",
             SepKey::MapListKv => "Map_List.kv",
             SepKey::MapListItem => "Map_List.item",
             SepKey::MapListEntry => "Map_List.entry",
@@ -1340,6 +1532,8 @@ impl SepKey {
             SepKey::Tuple2 => "tuple2",
             SepKey::Tuple3 => "tuple3",
             SepKey::Tuple4 => "tuple4",
+            SepKey::Tuple5 => "tuple5",
+            SepKey::Tuple6 => "tuple6",
             SepKey::List => "list",
             SepKey::Set => "set",
             SepKey::StructField => "struct_field",
@@ -1353,6 +1547,10 @@ impl SepKey {
             SepKey::ListTuple3List => "list_tuple3_list",
             SepKey::ListTuple4Tuple => "list_tuple4_tuple",
             SepKey::ListTuple4List => "list_tuple4_list",
+            SepKey::ListTuple5Tuple => "list_tuple5_tuple",
+            SepKey::ListTuple5List => "list_tuple5_list",
+            SepKey::ListTuple6Tuple => "list_tuple6_tuple",
+            SepKey::ListTuple6List => "list_tuple6_list",
             SepKey::MapTuple2Kv => "map_tuple2_kv",
             SepKey::MapTuple2Tuple => "map_tuple2_tuple",
             SepKey::MapTuple2Entry => "map_tuple2_entry",
@@ -1362,6 +1560,12 @@ impl SepKey {
             SepKey::MapTuple4Kv => "map_tuple4_kv",
             SepKey::MapTuple4Tuple => "map_tuple4_tuple",
             SepKey::MapTuple4Entry => "map_tuple4_entry",
+            SepKey::MapTuple5Kv => "map_tuple5_kv",
+            SepKey::MapTuple5Tuple => "map_tuple5_tuple",
+            SepKey::MapTuple5Entry => "map_tuple5_entry",
+            SepKey::MapTuple6Kv => "map_tuple6_kv",
+            SepKey::MapTuple6Tuple => "map_tuple6_tuple",
+            SepKey::MapTuple6Entry => "map_tuple6_entry",
             SepKey::MapListKv => "map_list_kv",
             SepKey::MapListItem => "map_list_item",
             SepKey::MapListEntry => "map_list_entry",
@@ -1391,6 +1595,8 @@ impl SepKey {
             SepKey::Tuple2 => &sep.tuple2,
             SepKey::Tuple3 => &sep.tuple3,
             SepKey::Tuple4 => &sep.tuple4,
+            SepKey::Tuple5 => &sep.tuple5,
+            SepKey::Tuple6 => &sep.tuple6,
             SepKey::List => &sep.list,
             SepKey::Set => &sep.set,
             SepKey::StructField => &sep.struct_field,
@@ -1404,6 +1610,10 @@ impl SepKey {
             SepKey::ListTuple3List => &sep.list_tuple3.list,
             SepKey::ListTuple4Tuple => &sep.list_tuple4.tuple,
             SepKey::ListTuple4List => &sep.list_tuple4.list,
+            SepKey::ListTuple5Tuple => &sep.list_tuple5.tuple,
+            SepKey::ListTuple5List => &sep.list_tuple5.list,
+            SepKey::ListTuple6Tuple => &sep.list_tuple6.tuple,
+            SepKey::ListTuple6List => &sep.list_tuple6.list,
             SepKey::MapTuple2Kv => &sep.map_tuple2.kv,
             SepKey::MapTuple2Tuple => &sep.map_tuple2.tuple,
             SepKey::MapTuple2Entry => &sep.map_tuple2.entry,
@@ -1413,6 +1623,12 @@ impl SepKey {
             SepKey::MapTuple4Kv => &sep.map_tuple4.kv,
             SepKey::MapTuple4Tuple => &sep.map_tuple4.tuple,
             SepKey::MapTuple4Entry => &sep.map_tuple4.entry,
+            SepKey::MapTuple5Kv => &sep.map_tuple5.kv,
+            SepKey::MapTuple5Tuple => &sep.map_tuple5.tuple,
+            SepKey::MapTuple5Entry => &sep.map_tuple5.entry,
+            SepKey::MapTuple6Kv => &sep.map_tuple6.kv,
+            SepKey::MapTuple6Tuple => &sep.map_tuple6.tuple,
+            SepKey::MapTuple6Entry => &sep.map_tuple6.entry,
             SepKey::MapListKv => &sep.map_list.kv,
             SepKey::MapListItem => &sep.map_list.item,
             SepKey::MapListEntry => &sep.map_list.entry,
@@ -1437,6 +1653,8 @@ impl SepKey {
             SepKey::Tuple2 => sep.tuple2 = v,
             SepKey::Tuple3 => sep.tuple3 = v,
             SepKey::Tuple4 => sep.tuple4 = v,
+            SepKey::Tuple5 => sep.tuple5 = v,
+            SepKey::Tuple6 => sep.tuple6 = v,
             SepKey::List => sep.list = v,
             SepKey::Set => sep.set = v,
             SepKey::StructField => sep.struct_field = v,
@@ -1450,6 +1668,10 @@ impl SepKey {
             SepKey::ListTuple3List => sep.list_tuple3.list = v,
             SepKey::ListTuple4Tuple => sep.list_tuple4.tuple = v,
             SepKey::ListTuple4List => sep.list_tuple4.list = v,
+            SepKey::ListTuple5Tuple => sep.list_tuple5.tuple = v,
+            SepKey::ListTuple5List => sep.list_tuple5.list = v,
+            SepKey::ListTuple6Tuple => sep.list_tuple6.tuple = v,
+            SepKey::ListTuple6List => sep.list_tuple6.list = v,
             SepKey::MapTuple2Kv => sep.map_tuple2.kv = v,
             SepKey::MapTuple2Tuple => sep.map_tuple2.tuple = v,
             SepKey::MapTuple2Entry => sep.map_tuple2.entry = v,
@@ -1459,6 +1681,12 @@ impl SepKey {
             SepKey::MapTuple4Kv => sep.map_tuple4.kv = v,
             SepKey::MapTuple4Tuple => sep.map_tuple4.tuple = v,
             SepKey::MapTuple4Entry => sep.map_tuple4.entry = v,
+            SepKey::MapTuple5Kv => sep.map_tuple5.kv = v,
+            SepKey::MapTuple5Tuple => sep.map_tuple5.tuple = v,
+            SepKey::MapTuple5Entry => sep.map_tuple5.entry = v,
+            SepKey::MapTuple6Kv => sep.map_tuple6.kv = v,
+            SepKey::MapTuple6Tuple => sep.map_tuple6.tuple = v,
+            SepKey::MapTuple6Entry => sep.map_tuple6.entry = v,
             SepKey::MapListKv => sep.map_list.kv = v,
             SepKey::MapListItem => sep.map_list.item = v,
             SepKey::MapListEntry => sep.map_list.entry = v,
@@ -1487,18 +1715,28 @@ impl Paradigm {
             Paradigm::Tuple2 => &[Tuple2],
             Paradigm::Tuple3 => &[Tuple3],
             Paradigm::Tuple4 => &[Tuple4],
+            Paradigm::Tuple5 => &[Tuple5],
+            Paradigm::Tuple6 => &[Tuple6],
             Paradigm::List => &[List],
+            // 数组与同层 List 共用单元格表示，因此也共用分隔符 key。
+            Paradigm::Array => &[List],
             Paradigm::Set => &[Set],
             Paradigm::Map => &[MapKv, MapEntry],
             Paradigm::ListTuple2 => &[ListTuple2Tuple, ListTuple2List],
             Paradigm::ListTuple3 => &[ListTuple3Tuple, ListTuple3List],
             Paradigm::ListTuple4 => &[ListTuple4Tuple, ListTuple4List],
+            Paradigm::ListTuple5 => &[ListTuple5Tuple, ListTuple5List],
+            Paradigm::ListTuple6 => &[ListTuple6Tuple, ListTuple6List],
             Paradigm::MapTuple2 => &[MapTuple2Kv, MapTuple2Tuple, MapTuple2Entry],
             Paradigm::MapTuple3 => &[MapTuple3Kv, MapTuple3Tuple, MapTuple3Entry],
             Paradigm::MapTuple4 => &[MapTuple4Kv, MapTuple4Tuple, MapTuple4Entry],
+            Paradigm::MapTuple5 => &[MapTuple5Kv, MapTuple5Tuple, MapTuple5Entry],
+            Paradigm::MapTuple6 => &[MapTuple6Kv, MapTuple6Tuple, MapTuple6Entry],
             Paradigm::MapList => &[MapListKv, MapListItem, MapListEntry],
             Paradigm::ListList => &[ListListList, ListListItem],
+            Paradigm::Array2 => &[ListListList, ListListItem],
             Paradigm::ListListList => &[List3Outer, List3Middle, List3Item],
+            Paradigm::Array3 => &[List3Outer, List3Middle, List3Item],
             Paradigm::ListMap => &[ListMapList, ListMapEntry, ListMapKv],
             Paradigm::MapMap => &[MapMapKv, MapMapEntry, MapMapInnerKv, MapMapInnerEntry],
         }
@@ -1552,6 +1790,19 @@ fn parse_type_param(s: &str) -> Option<TypeParam> {
 /// 三层列表的叶子：基础标量或 @Table / @Enum 引用（Struct 引用由 schema 校验拒绝）。
 fn parse_scalar_param(s: &str) -> Option<TypeParam> {
     parse_type_param(s)
+}
+
+/// 剥离结尾的 `[]`：返回（去掉后缀的叶子表达式, 层数）。
+/// 没有 `[]` 返回 None；超过三层也原样返回层数，由调用方判非法。
+fn split_array_suffix(s: &str) -> Option<(&str, usize)> {
+    let mut base = s.trim_end();
+    let mut dims = 0usize;
+    while let Some(stripped) = base.strip_suffix("[]") {
+        dims += 1;
+        base = stripped.trim_end();
+        if dims > 3 { break; }
+    }
+    if dims == 0 { None } else { Some((base, dims)) }
 }
 
 fn parse_type_params(s: &str) -> Option<Vec<TypeParam>> {
@@ -1880,6 +2131,73 @@ mod tests {
     }
 
     /// 穷举所有"参数位类型"组合：解析 → 规范化文本 → 示例值 → 值校验。
+    #[test]
+    fn arrays_parse_decl_and_validate() {
+        let sep = SeparatorsSection::default();
+        for (src, java, go) in [
+            ("int[]", "int[]", "[]int32"),
+            ("int[][]", "int[][]", "[][]int32"),
+            ("int[][][]", "int[][][]", "[][][]int32"),
+            ("str[]", "String[]", "[]string"),
+            ("@Hero[]", "int[]", "[]int32"),
+        ] {
+            let t = TblType::parse(src).unwrap_or_else(|| panic!("parse failed: {src}"));
+            assert_eq!(t.to_type_string(), src);
+            assert_eq!(t.java_decl(), java, "{src} java");
+            assert_eq!(t.go_decl(), go, "{src} go");
+            let example = t.example_with_sep(&sep);
+            assert!(t.validate_value(&example, &sep).is_none(), "{src} 示例 {example:?} 校验失败");
+        }
+        // 单元格表示与同层 List 完全一致（示例值逐字相同）。
+        for (arr, list) in [
+            ("int[]", "List<int>"),
+            ("int[][]", "List<List<int>>"),
+            ("int[][][]", "List<List<List<int>>>"),
+        ] {
+            assert_eq!(
+                TblType::parse(arr).unwrap().example_with_sep(&sep),
+                TblType::parse(list).unwrap().example_with_sep(&sep),
+                "{arr} 应复用 {list} 的单元格表示"
+            );
+        }
+        // 分隔符与 List 家族共用。
+        assert_eq!(TblType::parse("int[]").unwrap().paradigm.sep_keys(), &[SepKey::List][..]);
+        assert_eq!(TblType::parse("int[][]").unwrap().paradigm.sep_keys(), &[SepKey::ListListList, SepKey::ListListItem][..]);
+        assert_eq!(TblType::parse("int[][][]").unwrap().paradigm.sep_keys(), &[SepKey::List3Outer, SepKey::List3Middle, SepKey::List3Item][..]);
+        // 数组里的引用参与项目级校验。
+        let refs = TblType::parse("@Hero[][]").unwrap().ref_elements("1,2;3,4", &sep);
+        assert_eq!(refs.len(), 4);
+        assert!(refs.iter().all(|(name, _)| name == "Hero"));
+        // 拒绝：嵌套容器做叶子、四层、txt；date 只允许三层。
+        assert!(TblType::parse("List<int>[]").is_none());
+        assert!(TblType::parse("int[][][][]").is_none());
+        assert!(TblType::parse("txt[]").is_none());
+        assert!(TblType::parse("date[]").is_none());
+        assert!(TblType::parse("date[][]").is_none());
+        assert!(TblType::parse("date[][][]").is_some());
+    }
+
+    #[test]
+    fn tuple5_and_tuple6_families_roundtrip() {
+        let sep = SeparatorsSection::default();
+        for ty in [
+            "Tuple5<int,int,int,int,int>",
+            "Tuple6<int,int,int,int,int,int>",
+            "List<Tuple5<int,int,int,int,int>>",
+            "List<Tuple6<int,int,int,int,int,int>>",
+            "Map<str,Tuple5<int,int,int,int,int>>",
+            "Map<str,Tuple6<int,int,int,int,int,int>>",
+        ] {
+            let t = TblType::parse(ty).unwrap_or_else(|| panic!("parse failed: {ty}"));
+            assert_eq!(t.to_type_string(), ty);
+            let example = t.example_with_sep(&sep);
+            assert!(t.validate_value(&example, &sep).is_none(), "{ty} 示例 {example:?} 校验失败");
+        }
+        // 参数个数错误必须拒绝。
+        assert!(TblType::parse("Tuple5<int,int,int,int>").is_none());
+        assert!(TblType::parse("Tuple6<int,int,int,int,int>").is_none());
+    }
+
     /// 覆盖 List/Set/List<List>/List<Tuple>/Map<List>/List<Map>/Map<Map> 的
     /// 每个参数位（含基础类型与 @Ref、各种 Map key），防止新增范式时漏组合。
     #[test]
@@ -1896,6 +2214,10 @@ mod tests {
             types.push(format!("Map<str,List<{e}>>"));
             types.push(format!("List<Map<str,{e}>>"));
             types.push(format!("Map<int,Map<str,{e}>>"));
+            // 原生数组：数据表示与同层 List 一致，必须同样能 roundtrip / 校验。
+            types.push(format!("{e}[]"));
+            types.push(format!("{e}[][]"));
+            types.push(format!("{e}[][][]"));
         }
         for k in keys {
             for e in elems {
@@ -1910,9 +2232,20 @@ mod tests {
         types.push("Tuple2<@E,int>".into());
         types.push("Tuple3<int,@E,str>".into());
         types.push("Tuple4<long,float,@E,bool>".into());
+        types.push("Tuple5<int,long,float,double,@E>".into());
+        types.push("Tuple6<int,long,float,double,str,@E>".into());
+        types.push("List<Tuple5<int,int,int,int,int>>".into());
+        types.push("List<Tuple6<int,int,int,int,int,int>>".into());
+        types.push("Map<str,Tuple5<int,int,int,int,int>>".into());
+        types.push("Map<str,Tuple6<int,int,int,int,int,int>>".into());
         types.push("Map<@E,int>".into());
         types.push("Map<int,List<@E>>".into());
         types.push("Map<long,List<bool>>".into());
+        types.push("@E[]".into());
+        types.push("@E[][]".into());
+        types.push("@E[][][]".into());
+        // date 沿用“只允许三层复合叶子”的规则。
+        types.push("date[][][]".into());
 
         for ty in types {
             let t = TblType::parse(&ty).unwrap_or_else(|| panic!("parse failed: {ty}"));

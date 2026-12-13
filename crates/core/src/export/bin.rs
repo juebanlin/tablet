@@ -340,15 +340,25 @@ fn encode_typed(t: &TblType, values: &[String], sep: &SeparatorsSection, level: 
         Paradigm::Tuple2 => encode_tuple(t, 2, values, &sep.tuple2),
         Paradigm::Tuple3 => encode_tuple(t, 3, values, &sep.tuple3),
         Paradigm::Tuple4 => encode_tuple(t, 4, values, &sep.tuple4),
+        Paradigm::Tuple5 => encode_tuple(t, 5, values, &sep.tuple5),
+        Paradigm::Tuple6 => encode_tuple(t, 6, values, &sep.tuple6),
         Paradigm::ListTuple2 => encode_list_tuple(t, 2, values, &sep.list_tuple2.list, &sep.list_tuple2.tuple),
         Paradigm::ListTuple3 => encode_list_tuple(t, 3, values, &sep.list_tuple3.list, &sep.list_tuple3.tuple),
         Paradigm::ListTuple4 => encode_list_tuple(t, 4, values, &sep.list_tuple4.list, &sep.list_tuple4.tuple),
+        Paradigm::ListTuple5 => encode_list_tuple(t, 5, values, &sep.list_tuple5.list, &sep.list_tuple5.tuple),
+        Paradigm::ListTuple6 => encode_list_tuple(t, 6, values, &sep.list_tuple6.list, &sep.list_tuple6.tuple),
+        // 原生数组与同层 List 共用单元格表示，因此共用编码器与 tag。
+        Paradigm::Array => best_encoding(encode_num1(t, values, &sep.list), layered(t)),
+        Paradigm::Array2 => best_encoding(encode_num2(t, values, sep), layered(t)),
+        Paradigm::Array3 => best_encoding(encode_int3_best(t, values, sep), layered(t)),
         Paradigm::ListList => best_encoding(encode_num2(t, values, sep), layered(t)),
         Paradigm::ListListList => best_encoding(encode_int3_best(t, values, sep), layered(t)),
         Paradigm::Map => encode_map_num(t, values, &sep.map.entry, &sep.map.kv, None),
         Paradigm::MapTuple2 => encode_map_num(t, values, &sep.map_tuple2.entry, &sep.map_tuple2.kv, Some(&sep.map_tuple2.tuple)),
         Paradigm::MapTuple3 => encode_map_num(t, values, &sep.map_tuple3.entry, &sep.map_tuple3.kv, Some(&sep.map_tuple3.tuple)),
         Paradigm::MapTuple4 => encode_map_num(t, values, &sep.map_tuple4.entry, &sep.map_tuple4.kv, Some(&sep.map_tuple4.tuple)),
+        Paradigm::MapTuple5 => encode_map_num(t, values, &sep.map_tuple5.entry, &sep.map_tuple5.kv, Some(&sep.map_tuple5.tuple)),
+        Paradigm::MapTuple6 => encode_map_num(t, values, &sep.map_tuple6.entry, &sep.map_tuple6.kv, Some(&sep.map_tuple6.tuple)),
         Paradigm::MapList => encode_map_list(t, values, sep),
         Paradigm::ListMap => encode_list_map(t, values, &sep.list_map),
         Paradigm::MapMap => encode_map_map(t, values, &sep.map_map),
@@ -590,9 +600,9 @@ fn pack_u64_stream(vals: &[u64]) -> (u64, u8, Vec<u8>) {
 /// position_count | positions...
 fn encode_layered(t: &TblType, values: &[String], sep: &SeparatorsSection) -> Option<(u8, Vec<u8>)> {
     let dims = match t.paradigm {
-        Paradigm::List => 1u8,
-        Paradigm::ListList => 2u8,
-        Paradigm::ListListList => 3u8,
+        Paradigm::List | Paradigm::Array => 1u8,
+        Paradigm::ListList | Paradigm::Array2 => 2u8,
+        Paradigm::ListListList | Paradigm::Array3 => 3u8,
         _ => return None,
     };
     numeric_params(&t.params)?;
@@ -1908,6 +1918,21 @@ fn bin_output_dir(project: &Project) -> std::path::PathBuf {
     project.export_root().join(data_output).join("bin")
 }
 
+/// 两种类型是否会产生**相同的列编码**（用于 `--bin-side all`）。
+///
+/// 原生数组和同层 List 的单元格表示、编码器、tag 完全一致，
+/// 只有生成代码里的声明不同；因此不能按类型字符串判“异构”。
+fn bin_encoding_signature(ty: &str) -> Option<String> {
+    let t = TblType::parse(ty)?;
+    let leaf = |p: Option<&TypeParam>| p.map(|p| p.type_string()).unwrap_or_default();
+    Some(match t.paradigm {
+        Paradigm::Array | Paradigm::List => format!("L1:{}", leaf(t.params.first())),
+        Paradigm::Array2 | Paradigm::ListList => format!("L2:{}", leaf(t.params.first())),
+        Paradigm::Array3 | Paradigm::ListListList => format!("L3:{}", leaf(t.params.first())),
+        _ => t.to_type_string(),
+    })
+}
+
 /// 单文件模式：整项目一个 `<data_output>/bin/config.bytes`。
 fn ensure_all_side_supported(project: &Project, filter: &DataFilter) -> Result<()> {
     use crate::type_pair::Side;
@@ -1921,8 +1946,12 @@ fn ensure_all_side_supported(project: &Project, filter: &DataFilter) -> Result<(
             for f in &table.schema.fields {
                 if f.is_aux() || !f.is_dual() { continue; }
                 if let (Some(c), Some(s)) = (f.type_for(Side::Client), f.type_for(Side::Server)) {
-                    if c != s {
-                        anyhow::bail!("--bin-side all 不支持双端异构字段 {}（client/server 类型不同）；请分别导出 client / server", f.name);
+                    let same = match (bin_encoding_signature(&c), bin_encoding_signature(&s)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => c == s,
+                    };
+                    if !same {
+                        anyhow::bail!("--bin-side all 不支持双端异构字段 {}（client/server 编码不同）；请分别导出 client / server", f.name);
                     }
                 }
             }
@@ -2432,6 +2461,32 @@ mod tests {
         (kind, hash, names, out)
     }
 
+    /// 只取所有列的数据区（header 里的 type 字符串 / hash 不同不影响比较）。
+    fn data_region(payload: &[u8]) -> &[u8] {
+        let mut p = 4;
+        p += 2 + 2;
+        let cols = u16_at(payload, &mut p) as usize;
+        let _rows = u32_at(payload, &mut p);
+        let _hash = u64_at(payload, &mut p);
+        let sep_n = u16_at(payload, &mut p) as usize;
+        for _ in 0..sep_n {
+            let _ = str_at(payload, &mut p);
+            let _ = str_at(payload, &mut p);
+        }
+        let mut start = usize::MAX;
+        let mut end = 0usize;
+        for _ in 0..cols {
+            let _ = str_at(payload, &mut p);
+            let _ = str_at(payload, &mut p);
+            p += 1;
+            let off = u64_at(payload, &mut p) as usize;
+            let len = u64_at(payload, &mut p) as usize;
+            start = start.min(off);
+            end = end.max(off + len);
+        }
+        &payload[start..end]
+    }
+
     fn tags(payload: &[u8]) -> Vec<u8> {
         let mut p = 4;
         let _ver = u16_at(payload, &mut p);
@@ -2494,6 +2549,51 @@ mod tests {
         assert_eq!(tags[5], TAG_NUM1_I32);
         assert_eq!(tags[6], TAG_NUM2_I32);
         assert_eq!(tags[7], TAG_MAP_LIST_NUM);
+    }
+
+    #[test]
+    fn arrays_share_list_encoding() {
+        let mut t = table();
+        let mut push = |name: &str, ty: &str| {
+            t.schema.fields.push(crate::model::FieldDef {
+                name: name.into(), desc: String::new(), tbl_type: ty.into(),
+                export: Export::ClientServer, aux: None, source_col: None,
+            });
+        };
+        push("nums", "int[]");
+        push("matrix", "int[][]");
+        push("cube", "int[][][]");
+        t.records[0].extend(["1;2;3".into(), "1,2;3,4".into(), "1,2:3,4;5,6:7,8".into()]);
+        t.records[1].extend(["4;5".into(), "5,6".into(), "1,2:3,4".into()]);
+        let sep = SeparatorsSection::default();
+        let bytes = encode_table(&t, &sep);
+        let arr_tags = tags(&bytes);
+        // 与同层 List 完全相同的编码/tag。
+        assert_eq!(arr_tags[5], TAG_NUM1_I32);
+        assert_eq!(arr_tags[6], TAG_NUM2_I32);
+        assert!(
+            matches!(arr_tags[7], TAG_INT3_I32 | TAG_INT3_SHAPE_POS_I32 | TAG_LAYERED),
+            "三维数组应复用整数三层编码，实际 tag={}", arr_tags[7]
+        );
+
+        // 同一份数据，数组列与同层 List 列生成**逐字节相同**的 payload。
+        let mut listed = t.clone();
+        listed.schema.fields[5].tbl_type = "List<int>".into();
+        listed.schema.fields[6].tbl_type = "List<List<int>>".into();
+        listed.schema.fields[7].tbl_type = "List<List<List<int>>>".into();
+        let arr_bytes = encode_table(&t, &sep);
+        let list_bytes = encode_table(&listed, &sep);
+        assert_eq!(tags(&arr_bytes), tags(&list_bytes), "数组与同层 List 的 tag 必须一致");
+        assert_eq!(data_region(&arr_bytes), data_region(&list_bytes), "数组与同层 List 的数据区必须逐字节一致");
+    }
+
+    #[test]
+    fn bin_encoding_signature_treats_arrays_and_lists_as_equivalent() {
+        assert_eq!(bin_encoding_signature("int[]"), bin_encoding_signature("List<int>"));
+        assert_eq!(bin_encoding_signature("int[][]"), bin_encoding_signature("List<List<int>>"));
+        assert_eq!(bin_encoding_signature("int[][][]"), bin_encoding_signature("List<List<List<int>>>"));
+        assert_ne!(bin_encoding_signature("int[]"), bin_encoding_signature("int[][]"));
+        assert_ne!(bin_encoding_signature("int[]"), bin_encoding_signature("long[]"));
     }
 
     #[test]

@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn sepkey_all_count() {
-        assert_eq!(SepKey::ALL.len(), 40);
+        assert_eq!(SepKey::ALL.len(), 52);
     }
 
     #[test]
@@ -71,11 +71,14 @@ mod tests {
     fn paradigm_keys_cover_all_sepkeys() {
         // 每个 SepKey 至少被一个 paradigm 用到，否则就是死配置。
         let paradigms = [
-            Paradigm::Tuple2, Paradigm::Tuple3, Paradigm::Tuple4,
+            Paradigm::Tuple2, Paradigm::Tuple3, Paradigm::Tuple4, Paradigm::Tuple5, Paradigm::Tuple6,
             Paradigm::List, Paradigm::Set, Paradigm::Map,
             Paradigm::ListTuple2, Paradigm::ListTuple3, Paradigm::ListTuple4,
+            Paradigm::ListTuple5, Paradigm::ListTuple6,
             Paradigm::MapTuple2, Paradigm::MapTuple3, Paradigm::MapTuple4,
+            Paradigm::MapTuple5, Paradigm::MapTuple6,
             Paradigm::MapList, Paradigm::ListList, Paradigm::ListListList, Paradigm::ListMap, Paradigm::MapMap,
+            Paradigm::Array, Paradigm::Array2, Paradigm::Array3,
         ];
         let mut covered: BTreeSet<SepKey> = BTreeSet::new();
         for p in &paradigms {

@@ -1,7 +1,7 @@
 # 类型系统参考
 
-类型字符串由 `TblType::parse` 解析，**只接受本文列出的形式**。写别的（`List<List<List<List<int>>>>`、`Tuple5<..>`、
-`Set<Tuple2<..>>`、`Integer`、`string`）一律报"类型不合法"。
+类型字符串由 `TblType::parse` 解析，**只接受本文列出的形式**。写别的（`List<List<List<List<int>>>>`、
+`Tuple7<..>`、`Set<Tuple2<..>>`、`int[][][][]`、`Integer`、`string`）一律报"类型不合法"。
 
 ## 基础类型（8）
 
@@ -54,7 +54,8 @@ start_at | date | cs | 开始时间
   哪一侧不通过就报单元格错误，只有类型/表头语法本身非法才降级私有列；
 - 允许 `int::txt`、`@Struct::txt`、`List<int>::int[]`；禁止 `int::long`、`@A::@B`；
 - 数据、校验、分隔符仍按 canonical 类型走；代码生成 / BIN 按侧类型走；
-- `int[] / int[][] / int[][][]` 目前只做语法校验，数组 reader 尚未实现，验证会报“数组表示尚未实现”。
+- `int[] / int[][] / int[][][]` 是一等类型；与同层 `List` 共用单元格表示与 BIN 编码，
+  客户端生成原生数组（C#/Java `int[]`、Go `[]int32`、TS `number[]`），`TblBin` 用 `GetArray/2/3` 精确读取。
 
 ## 复合范式
 
@@ -62,12 +63,13 @@ start_at | date | cs | 开始时间
 
 | 类型 | 值示例 | 用到的分隔符 |
 |---|---|---|
-| `Tuple2<P,P>` / `Tuple3` / `Tuple4` | `5,10` | `TupleN`（默认 `,`） |
+| `Tuple2<P,P>` … `Tuple6<P,...>` | `5,10` / `1,2,3,4,5` | `TupleN`（默认 `,`） |
+| `P[]` / `P[][]` / `P[][][]` | `1;2;3` / `1,2;3,4` / `1,2:3,4;5,6:7,8` | 复用 `List` / `List_List` / `List_List_List`；P 可为标量（含 `str`）或 `@Ref` |
 | `List<P>` | `1;2;3` | `List`（默认 `;`） |
 | `Set<P>` | `1;2;3` | `Set`（默认 `;`） |
 | `Map<K,V>` | `hp:100;mp:50` | `Map.kv`（`:`）+ `Map.entry`（`;`） |
-| `List<Tuple2<P,P>>`（Tuple3/4 同理） | `1,2;3,4` | `List_TupleN.tuple` + `.list` |
-| `Map<K,Tuple2<P,P>>`（Tuple3/4 同理） | `atk:5,10;def:3,8` | `Map_TupleN.kv/.tuple/.entry` |
+| `List<Tuple2<P,P>>`（Tuple3/4/5/6 同理） | `1,2;3,4` | `List_TupleN.tuple` + `.list` |
+| `Map<K,Tuple2<P,P>>`（Tuple3/4/5/6 同理） | `atk:5,10;def:3,8` | `Map_TupleN.kv/.tuple/.entry` |
 | `Map<K,List<P>>` | `hp:1,2,3;mp:4,5` | `Map_List.kv/.item/.entry` |
 | `List<List<P>>` | `1,2;3,4` | `List_List.list`（外层，默认 `;`）+ `.item`（内层，默认 `,`） |
 | `List<List<List<P>>>` | `1,2:3,4;5,6:7,8` | `List_List_List.list`（外层 `;`）+ `.middle`（`:`）+ `.item`（`,`）；P 可为标量 / `@Table` / `@Enum` |
@@ -105,9 +107,11 @@ Map 的 key 用 `int` / `long` / `float` / `double` / `str`。`bool` key 解析�
 | `Set<Tuple2<..>>` | Set 元素只能是基础类型 / 引用 |
 | `List<List<List<@Struct>>>` | 三层列表叶子只能是标量 / `@Table` / `@Enum`，不接受 Struct 引用 |
 | `List<txt>` / `Map<str,txt>` | `txt` 不能嵌套 |
-| `List<date>` / `Tuple2<int,date>` / `Map<str,date>` | `date` 不能嵌套；唯一例外是 `List<List<List<date>>>` 的叶子 |
+| `List<date>` / `Tuple2<int,date>` / `Map<str,date>` | `date` 不能嵌套；唯一例外是 `List<List<List<date>>>` / `date[][][]` 的叶子 |
 | `Map<bool,P>` | 解析器不拦，但生成代码没验证过；改用 int / str key |
-| `Tuple1<..>` / `Tuple5<..>` | 只有 2/3/4 |
+| `Tuple1<..>` / `Tuple7<..>` | 只有 2/3/4/5/6 |
+| `int[][][][]` | 数组最多三层 |
+| `txt[]` / `List<int>[]` / `@Struct[]` | 数组叶子只能是基础标量（含 `str`）或 `@Ref`；Struct 列只支持 `@Struct` / `List<@Struct>` |
 
 ## 空值
 
@@ -119,6 +123,7 @@ Map 的 key 用 `int` / `long` / `float` / `double` / `str`。`bool` key 解析�
 | `str` / `txt` | `""` |
 | `bool` | `false` |
 | List / Set / Map | 空集合 |
+| `T[]` / `T[][]` / `T[][][]` | 空数组 |
 | `@Ref` | 无引用（id 0） |
 
 但**集合内部不能有空元素**：`1;;3`、`a:1;;b:2` 都会被拒绝。中文标点 `，；：、` 在任何单元格里都非法。
@@ -152,6 +157,6 @@ repeat return then true until while
 1. **固定集合宁可开枚举**：职业、品质、资源类型 → 一个 `enum` 段 + `@XxxEnum`，比裸 `str` 安全。
 2. **Map 的 key 优先用枚举 id**（`Map<int,int>` + `@AttrEnum`），别用 `Map<str,int>` 硬编码字符串。
 3. **跨表关联用 `@Table`**，别用 int 裸存。
-4. **定长数值对用 Tuple**（坐标、区间、min/max）；字段超过 4 个就拆子表。
+4. **定长数值组用 Tuple**（坐标、区间、min/max）；字段超过 6 个就拆子表。
 5. `long` 留给时间戳 / 大计数；实体 id 用 `int`。
 6. 需要换行 / 竖线的长文本用 `txt`，不要硬塞进 `str`。

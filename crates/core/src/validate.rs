@@ -1611,14 +1611,7 @@ pub fn validate_table_schema_with_refs_and_structs(
         }
         if field.is_dual() {
             match field.parse_type_pair() {
-                Ok(p) if p.array_used => errors.push(
-                    ValidationError::schema(
-                        ValidationCode::TypeInvalid,
-                        "数组表示（int[] / int[][] / int[][][]）尚未实现".to_string(),
-                        col,
-                        Some(TableHeaderRow::Type),
-                    ).with_field(&field.name)
-                ),
+                Ok(_) => {}
                 Err(e) => errors.push(
                     ValidationError::schema(
                         ValidationCode::TypeInvalid,
@@ -1627,7 +1620,6 @@ pub fn validate_table_schema_with_refs_and_structs(
                         Some(TableHeaderRow::Type),
                     ).with_field(&field.name)
                 ),
-                Ok(_) => {}
             }
         }
         if TblType::parse(&field.canonical_type()).is_none() {

@@ -7,9 +7,10 @@ import java.util.regex.Pattern;
 public enum Paradigm {
     INT, LONG, FLOAT, DOUBLE, BOOL, STR,
     LIST, SET, MAP,
-    TUPLE2, TUPLE3, TUPLE4,
-    LIST_TUPLE2, LIST_TUPLE3, LIST_TUPLE4,
-    MAP_TUPLE2, MAP_TUPLE3, MAP_TUPLE4, MAP_LIST,
+    ARRAY, ARRAY2, ARRAY3,
+    TUPLE2, TUPLE3, TUPLE4, TUPLE5, TUPLE6,
+    LIST_TUPLE2, LIST_TUPLE3, LIST_TUPLE4, LIST_TUPLE5, LIST_TUPLE6,
+    MAP_TUPLE2, MAP_TUPLE3, MAP_TUPLE4, MAP_TUPLE5, MAP_TUPLE6, MAP_LIST,
     LIST_LIST,
     LIST_LIST_LIST,
     LIST_MAP,
@@ -41,12 +42,17 @@ public enum Paradigm {
             case "bool": return BOOL;
             case "str": case "txt": return STR;
             case "Set": return SET;
+            case "Array": return ARRAY;
+            case "Array2": return ARRAY2;
+            case "Array3": return ARRAY3;
             case "List":
                 if (t.args.size() == 1) {
                     String inner = t.args.get(0).name;
                     if ("Tuple2".equals(inner)) return LIST_TUPLE2;
                     if ("Tuple3".equals(inner)) return LIST_TUPLE3;
                     if ("Tuple4".equals(inner)) return LIST_TUPLE4;
+                    if ("Tuple5".equals(inner)) return LIST_TUPLE5;
+                    if ("Tuple6".equals(inner)) return LIST_TUPLE6;
                     if ("List".equals(inner)) {
                         TypeNode innerList = t.args.get(0);
                         if (innerList.args.size() == 1 && "List".equals(innerList.args.get(0).name)) return LIST_LIST_LIST;
@@ -61,6 +67,8 @@ public enum Paradigm {
                     if ("Tuple2".equals(val)) return MAP_TUPLE2;
                     if ("Tuple3".equals(val)) return MAP_TUPLE3;
                     if ("Tuple4".equals(val)) return MAP_TUPLE4;
+                    if ("Tuple5".equals(val)) return MAP_TUPLE5;
+                    if ("Tuple6".equals(val)) return MAP_TUPLE6;
                     if ("List".equals(val)) return MAP_LIST;
                     if ("Map".equals(val) && t.args.get(1).args.size() == 2) return MAP_MAP;
                 }
@@ -68,6 +76,8 @@ public enum Paradigm {
             case "Tuple2": return TUPLE2;
             case "Tuple3": return TUPLE3;
             case "Tuple4": return TUPLE4;
+            case "Tuple5": return TUPLE5;
+            case "Tuple6": return TUPLE6;
             default: return STR;
         }
     }
@@ -84,6 +94,19 @@ public enum Paradigm {
 
         static TypeNode parse(String type) {
             String t = type == null ? "" : type.trim();
+            // 原生数组后缀：int[] / int[][] / int[][][]。转成 Array* 节点，
+            // 叶子仍走同一套结构解析，`collectLeaves` 能正确取到 int / @X。
+            int dims = 0;
+            while (t.endsWith("[]")) {
+                dims++;
+                t = t.substring(0, t.length() - 2).trim();
+            }
+            if (dims > 0) {
+                String name = dims == 1 ? "Array" : dims == 2 ? "Array2" : "Array3";
+                List<TypeNode> args = new ArrayList<>();
+                args.add(parse(t));
+                return new TypeNode(name, args);
+            }
             int lt = t.indexOf('<');
             if (lt < 0) return new TypeNode(t, new ArrayList<TypeNode>());
             int rt = t.lastIndexOf('>');
@@ -116,7 +139,8 @@ public enum Paradigm {
         return parts;
     }
 
-    public Object defaultValue() {
+    /** 空单元格的默认值；数组需要 tblType 里的叶子类型才能生成精确的原始数组。 */
+    public Object defaultValue(String tblType) {
         switch (this) {
             case INT: return 0;
             case LONG: return 0L;
@@ -125,16 +149,59 @@ public enum Paradigm {
             case BOOL: return false;
             case STR: return "";
             case LIST: case LIST_TUPLE2: case LIST_TUPLE3: case LIST_TUPLE4:
+            case LIST_TUPLE5: case LIST_TUPLE6:
             case LIST_LIST: case LIST_LIST_LIST: case LIST_MAP:
                 return new ArrayList<>();
             case SET: return new HashSet<>();
-            case MAP: case MAP_TUPLE2: case MAP_TUPLE3: case MAP_TUPLE4: case MAP_LIST:
+            case MAP: case MAP_TUPLE2: case MAP_TUPLE3: case MAP_TUPLE4:
+            case MAP_TUPLE5: case MAP_TUPLE6: case MAP_LIST:
             case MAP_MAP:
                 return new LinkedHashMap<>();
             case TUPLE2: return new {{PACKAGE}}.types.Tuple2<>(0, 0);
             case TUPLE3: return new {{PACKAGE}}.types.Tuple3<>(0, 0, 0);
             case TUPLE4: return new {{PACKAGE}}.types.Tuple4<>(0, 0, 0, 0);
+            case TUPLE5: return new {{PACKAGE}}.types.Tuple5<>(0, 0, 0, 0, 0);
+            case TUPLE6: return new {{PACKAGE}}.types.Tuple6<>(0, 0, 0, 0, 0, 0);
+            case ARRAY: return zeroArray(tblType, 1);
+            case ARRAY2: return zeroArray(tblType, 2);
+            case ARRAY3: return zeroArray(tblType, 3);
             default: return null;
+        }
+    }
+
+    private static String leafType(String tblType) {
+        String[] leaves = extractInnerTypes(tblType);
+        return leaves.length > 0 ? leaves[0] : "str";
+    }
+
+    /** 叶子对应的 Java 原始类型名（ref 叶子在数据层就是 int）。 */
+    private static String leafKind(String leaf) {
+        if (leaf != null && leaf.startsWith("@")) return "int";
+        switch (leaf == null ? "" : leaf) {
+            case "int": return "int";
+            case "long": case "date": return "long";
+            case "float": return "float";
+            case "double": return "double";
+            case "bool": return "boolean";
+            default: return "str";
+        }
+    }
+
+    private static Object zeroArray(String tblType, int dims) {
+        String kind = leafKind(leafType(tblType));
+        switch (kind) {
+            case "int":
+                return dims == 1 ? new int[0] : dims == 2 ? new int[0][] : new int[0][][];
+            case "long":
+                return dims == 1 ? new long[0] : dims == 2 ? new long[0][] : new long[0][][];
+            case "float":
+                return dims == 1 ? new float[0] : dims == 2 ? new float[0][] : new float[0][][];
+            case "double":
+                return dims == 1 ? new double[0] : dims == 2 ? new double[0][] : new double[0][][];
+            case "boolean":
+                return dims == 1 ? new boolean[0] : dims == 2 ? new boolean[0][] : new boolean[0][][];
+            default:
+                return dims == 1 ? new String[0] : dims == 2 ? new String[0][] : new String[0][][];
         }
     }
 
@@ -148,17 +215,26 @@ public enum Paradigm {
             case BOOL: return "true".equals(raw) || "1".equals(raw);
             case STR: return raw;
             case LIST: return splitPrimitives(raw, sep.list, innerTypes[0]);
+            case ARRAY: return parsePrimitiveArray(raw, innerTypes[0], sep.list);
+            case ARRAY2: return parsePrimitiveArray2(raw, innerTypes[0], sep.listListList, sep.listListItem);
+            case ARRAY3: return parsePrimitiveArray3(raw, innerTypes[0], sep.listListListOuter, sep.listListListMiddle, sep.listListListItem);
             case SET: return new HashSet<>(splitPrimitives(raw, sep.set, innerTypes[0]));
             case MAP: return parseMap(raw, innerTypes, sep.mapKv, sep.mapEntry);
             case TUPLE2: return parseTuple(raw, innerTypes, sep.tuple2, 2);
             case TUPLE3: return parseTuple(raw, innerTypes, sep.tuple3, 3);
             case TUPLE4: return parseTuple(raw, innerTypes, sep.tuple4, 4);
+            case TUPLE5: return parseTuple(raw, innerTypes, sep.tuple5, 5);
+            case TUPLE6: return parseTuple(raw, innerTypes, sep.tuple6, 6);
             case LIST_TUPLE2: return parseListTuple(raw, innerTypes, sep.listTuple2Tuple, sep.listTuple2List, 2);
             case LIST_TUPLE3: return parseListTuple(raw, innerTypes, sep.listTuple3Tuple, sep.listTuple3List, 3);
             case LIST_TUPLE4: return parseListTuple(raw, innerTypes, sep.listTuple4Tuple, sep.listTuple4List, 4);
+            case LIST_TUPLE5: return parseListTuple(raw, innerTypes, sep.listTuple5Tuple, sep.listTuple5List, 5);
+            case LIST_TUPLE6: return parseListTuple(raw, innerTypes, sep.listTuple6Tuple, sep.listTuple6List, 6);
             case MAP_TUPLE2: return parseMapTuple(raw, innerTypes, sep.mapTuple2Kv, sep.mapTuple2Tuple, sep.mapTuple2Entry, 2);
             case MAP_TUPLE3: return parseMapTuple(raw, innerTypes, sep.mapTuple3Kv, sep.mapTuple3Tuple, sep.mapTuple3Entry, 3);
             case MAP_TUPLE4: return parseMapTuple(raw, innerTypes, sep.mapTuple4Kv, sep.mapTuple4Tuple, sep.mapTuple4Entry, 4);
+            case MAP_TUPLE5: return parseMapTuple(raw, innerTypes, sep.mapTuple5Kv, sep.mapTuple5Tuple, sep.mapTuple5Entry, 5);
+            case MAP_TUPLE6: return parseMapTuple(raw, innerTypes, sep.mapTuple6Kv, sep.mapTuple6Tuple, sep.mapTuple6Entry, 6);
             case MAP_LIST: return parseMapList(raw, innerTypes, sep.mapListKv, sep.mapListItem, sep.mapListEntry);
             case LIST_LIST: return parseListList(raw, innerTypes, sep.listListList, sep.listListItem);
             case LIST_LIST_LIST: return parseListListList(raw, innerTypes, sep.listListListOuter, sep.listListListMiddle, sep.listListListItem);
@@ -224,7 +300,173 @@ public enum Paradigm {
         switch (size) {
             case 2: return new {{PACKAGE}}.types.Tuple2<>(vals[0], vals[1]);
             case 3: return new {{PACKAGE}}.types.Tuple3<>(vals[0], vals[1], vals[2]);
-            default: return new {{PACKAGE}}.types.Tuple4<>(vals[0], vals[1], vals[2], vals[3]);
+            case 4: return new {{PACKAGE}}.types.Tuple4<>(vals[0], vals[1], vals[2], vals[3]);
+            case 5: return new {{PACKAGE}}.types.Tuple5<>(vals[0], vals[1], vals[2], vals[3], vals[4]);
+            default: return new {{PACKAGE}}.types.Tuple6<>(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]);
+        }
+    }
+
+    /** 切出非空片段；原生数组按长度精确分配。 */
+    private static String[] splitRaw(String raw, String sep) {
+        if (raw == null || raw.isEmpty()) return new String[0];
+        List<String> out = new ArrayList<>();
+        for (String p : raw.split(Pattern.quote(sep))) {
+            String t = p.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static Object parsePrimitiveArray(String raw, String leaf, String sep) {
+        String[] parts = splitRaw(raw, sep);
+        switch (leafKind(leaf)) {
+            case "int": {
+                int[] a = new int[parts.length];
+                for (int i = 0; i < parts.length; i++) a[i] = Integer.parseInt(parts[i]);
+                return a;
+            }
+            case "long": {
+                long[] a = new long[parts.length];
+                for (int i = 0; i < parts.length; i++) a[i] = Long.parseLong(parts[i]);
+                return a;
+            }
+            case "float": {
+                float[] a = new float[parts.length];
+                for (int i = 0; i < parts.length; i++) a[i] = Float.parseFloat(parts[i]);
+                return a;
+            }
+            case "double": {
+                double[] a = new double[parts.length];
+                for (int i = 0; i < parts.length; i++) a[i] = Double.parseDouble(parts[i]);
+                return a;
+            }
+            case "boolean": {
+                boolean[] a = new boolean[parts.length];
+                for (int i = 0; i < parts.length; i++) a[i] = "true".equals(parts[i]) || "1".equals(parts[i]);
+                return a;
+            }
+            default:
+                return parts;
+        }
+    }
+
+    private static Object parsePrimitiveArray2(String raw, String leaf, String outerSep, String innerSep) {
+        String[] rows = splitRaw(raw, outerSep);
+        String[][] cells = new String[rows.length][];
+        for (int i = 0; i < rows.length; i++) cells[i] = splitRaw(rows[i], innerSep);
+        switch (leafKind(leaf)) {
+            case "int": {
+                int[][] a = new int[cells.length][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new int[cells[i].length];
+                    for (int j = 0; j < cells[i].length; j++) a[i][j] = Integer.parseInt(cells[i][j]);
+                }
+                return a;
+            }
+            case "long": {
+                long[][] a = new long[cells.length][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new long[cells[i].length];
+                    for (int j = 0; j < cells[i].length; j++) a[i][j] = Long.parseLong(cells[i][j]);
+                }
+                return a;
+            }
+            case "float": {
+                float[][] a = new float[cells.length][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new float[cells[i].length];
+                    for (int j = 0; j < cells[i].length; j++) a[i][j] = Float.parseFloat(cells[i][j]);
+                }
+                return a;
+            }
+            case "double": {
+                double[][] a = new double[cells.length][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new double[cells[i].length];
+                    for (int j = 0; j < cells[i].length; j++) a[i][j] = Double.parseDouble(cells[i][j]);
+                }
+                return a;
+            }
+            case "boolean": {
+                boolean[][] a = new boolean[cells.length][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new boolean[cells[i].length];
+                    for (int j = 0; j < cells[i].length; j++) a[i][j] = "true".equals(cells[i][j]) || "1".equals(cells[i][j]);
+                }
+                return a;
+            }
+            default:
+                return cells;
+        }
+    }
+
+    private static Object parsePrimitiveArray3(String raw, String leaf, String outerSep, String middleSep, String innerSep) {
+        String[] blocks = splitRaw(raw, outerSep);
+        String[][][] cells = new String[blocks.length][][];
+        for (int i = 0; i < blocks.length; i++) {
+            String[] rows = splitRaw(blocks[i], middleSep);
+            cells[i] = new String[rows.length][];
+            for (int j = 0; j < rows.length; j++) cells[i][j] = splitRaw(rows[j], innerSep);
+        }
+        switch (leafKind(leaf)) {
+            case "int": {
+                int[][][] a = new int[cells.length][][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new int[cells[i].length][];
+                    for (int j = 0; j < cells[i].length; j++) {
+                        a[i][j] = new int[cells[i][j].length];
+                        for (int k = 0; k < cells[i][j].length; k++) a[i][j][k] = Integer.parseInt(cells[i][j][k]);
+                    }
+                }
+                return a;
+            }
+            case "long": {
+                long[][][] a = new long[cells.length][][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new long[cells[i].length][];
+                    for (int j = 0; j < cells[i].length; j++) {
+                        a[i][j] = new long[cells[i][j].length];
+                        for (int k = 0; k < cells[i][j].length; k++) a[i][j][k] = Long.parseLong(cells[i][j][k]);
+                    }
+                }
+                return a;
+            }
+            case "float": {
+                float[][][] a = new float[cells.length][][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new float[cells[i].length][];
+                    for (int j = 0; j < cells[i].length; j++) {
+                        a[i][j] = new float[cells[i][j].length];
+                        for (int k = 0; k < cells[i][j].length; k++) a[i][j][k] = Float.parseFloat(cells[i][j][k]);
+                    }
+                }
+                return a;
+            }
+            case "double": {
+                double[][][] a = new double[cells.length][][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new double[cells[i].length][];
+                    for (int j = 0; j < cells[i].length; j++) {
+                        a[i][j] = new double[cells[i][j].length];
+                        for (int k = 0; k < cells[i][j].length; k++) a[i][j][k] = Double.parseDouble(cells[i][j][k]);
+                    }
+                }
+                return a;
+            }
+            case "boolean": {
+                boolean[][][] a = new boolean[cells.length][][];
+                for (int i = 0; i < cells.length; i++) {
+                    a[i] = new boolean[cells[i].length][];
+                    for (int j = 0; j < cells[i].length; j++) {
+                        a[i][j] = new boolean[cells[i][j].length];
+                        for (int k = 0; k < cells[i][j].length; k++)
+                            a[i][j][k] = "true".equals(cells[i][j][k]) || "1".equals(cells[i][j][k]);
+                    }
+                }
+                return a;
+            }
+            default:
+                return cells;
         }
     }
 

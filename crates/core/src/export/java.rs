@@ -29,6 +29,8 @@ const TPL_SEP_CONFIG: &str = include_str!("../../templates/java/SepConfig.java")
 const TPL_TUPLE2: &str = include_str!("../../templates/java/Tuple2.java");
 const TPL_TUPLE3: &str = include_str!("../../templates/java/Tuple3.java");
 const TPL_TUPLE4: &str = include_str!("../../templates/java/Tuple4.java");
+const TPL_TUPLE5: &str = include_str!("../../templates/java/Tuple5.java");
+const TPL_TUPLE6: &str = include_str!("../../templates/java/Tuple6.java");
 const TPL_EXAMPLE: &str = include_str!("../../templates/java/Example.java");
 
 fn is_server_export(export: &Export) -> bool {
@@ -74,9 +76,12 @@ fn type_uses_struct(tbl_type_str: &str, structs: &HashSet<String>) -> bool {
 
 fn needs_tuple_import(tbl_type_str: &str) -> bool {
     matches!(TblType::parse(tbl_type_str).map(|t| t.paradigm),
-        Some(Paradigm::Tuple2) | Some(Paradigm::Tuple3) | Some(Paradigm::Tuple4) |
-        Some(Paradigm::ListTuple2) | Some(Paradigm::ListTuple3) | Some(Paradigm::ListTuple4) |
-        Some(Paradigm::MapTuple2) | Some(Paradigm::MapTuple3) | Some(Paradigm::MapTuple4))
+        Some(Paradigm::Tuple2) | Some(Paradigm::Tuple3) | Some(Paradigm::Tuple4)
+        | Some(Paradigm::Tuple5) | Some(Paradigm::Tuple6) |
+        Some(Paradigm::ListTuple2) | Some(Paradigm::ListTuple3) | Some(Paradigm::ListTuple4)
+        | Some(Paradigm::ListTuple5) | Some(Paradigm::ListTuple6) |
+        Some(Paradigm::MapTuple2) | Some(Paradigm::MapTuple3) | Some(Paradigm::MapTuple4)
+        | Some(Paradigm::MapTuple5) | Some(Paradigm::MapTuple6))
 }
 
 // PLACEHOLDER_JAVA_RS_PART2
@@ -475,6 +480,8 @@ pub fn export_all_java(project: &Project) -> Result<super::ExportResult> {
     collect(&types_dir, "Tuple2.java", &render(TPL_TUPLE2));
     collect(&types_dir, "Tuple3.java", &render(TPL_TUPLE3));
     collect(&types_dir, "Tuple4.java", &render(TPL_TUPLE4));
+    collect(&types_dir, "Tuple5.java", &render(TPL_TUPLE5));
+    collect(&types_dir, "Tuple6.java", &render(TPL_TUPLE6));
 
     let mut register_lines = String::new();
     let enum_names: HashSet<String> = project.groups.iter()

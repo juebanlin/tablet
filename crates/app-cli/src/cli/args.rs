@@ -554,7 +554,7 @@ pub enum UtilAction {
     },
     /// 验证值是否匹配类型
     ValidateType {
-        /// 类型表达式（如 "List<int>"）
+        /// 类型表达式（如 "List<int>" / "int[]" / "Tuple5<int,int,int,int,int>"）
         r#type: String,
         /// 待验证的值
         value: String,

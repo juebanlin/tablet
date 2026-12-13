@@ -70,6 +70,8 @@ inline SepConfig sep_from_json(const nlohmann::json& sep_obj) {
     get("tuple2", cfg.tuple2);
     get("tuple3", cfg.tuple3);
     get("tuple4", cfg.tuple4);
+    get("tuple5", cfg.tuple5);
+    get("tuple6", cfg.tuple6);
     get("map_kv", cfg.map_kv);
     get("map_entry", cfg.map_entry);
     get("list_tuple2_tuple", cfg.list_tuple2_tuple);
@@ -78,6 +80,10 @@ inline SepConfig sep_from_json(const nlohmann::json& sep_obj) {
     get("list_tuple3_list", cfg.list_tuple3_list);
     get("list_tuple4_tuple", cfg.list_tuple4_tuple);
     get("list_tuple4_list", cfg.list_tuple4_list);
+    get("list_tuple5_tuple", cfg.list_tuple5_tuple);
+    get("list_tuple5_list", cfg.list_tuple5_list);
+    get("list_tuple6_tuple", cfg.list_tuple6_tuple);
+    get("list_tuple6_list", cfg.list_tuple6_list);
     get("map_tuple2_kv", cfg.map_tuple2_kv);
     get("map_tuple2_tuple", cfg.map_tuple2_tuple);
     get("map_tuple2_entry", cfg.map_tuple2_entry);
@@ -87,6 +93,12 @@ inline SepConfig sep_from_json(const nlohmann::json& sep_obj) {
     get("map_tuple4_kv", cfg.map_tuple4_kv);
     get("map_tuple4_tuple", cfg.map_tuple4_tuple);
     get("map_tuple4_entry", cfg.map_tuple4_entry);
+    get("map_tuple5_kv", cfg.map_tuple5_kv);
+    get("map_tuple5_tuple", cfg.map_tuple5_tuple);
+    get("map_tuple5_entry", cfg.map_tuple5_entry);
+    get("map_tuple6_kv", cfg.map_tuple6_kv);
+    get("map_tuple6_tuple", cfg.map_tuple6_tuple);
+    get("map_tuple6_entry", cfg.map_tuple6_entry);
     get("map_list_kv", cfg.map_list_kv);
     get("map_list_item", cfg.map_list_item);
     get("map_list_entry", cfg.map_list_entry);
