@@ -13,7 +13,7 @@ cat > "$SCHEMA" <<'EOF'
 # @meta has_preset: true
 
 [error/ErrorCode] enum
-# @rule: name = ref_exists(Lang.key) [warn]
+# @rule column name: ref_exists(Lang.key) [warn]
 # @preset
 10001|PLAYER_NOT_FOUND|玩家不存在
 10002|PARAM_INVALID|参数错误

@@ -15,7 +15,7 @@ cat > "$DUP" <<'EOF'
 [lang/Lang] table
 id | int | cs | ID
 key | str | cs | 英文 key
-# @rule: key = unique()
+# @rule column key: unique()
 # @preset
 1|DUP_KEY
 2|DUP_KEY
@@ -40,7 +40,7 @@ cat > "$OK" <<'EOF'
 [lang/Lang] table
 id | int | cs | ID
 key | str | cs | 英文 key
-# @rule: key = unique()
+# @rule column key: unique()
 # @preset
 1|A_KEY
 2|B_KEY
@@ -68,7 +68,7 @@ key | str | cs | 英文 key
 1|A_KEY
 
 [error/ErrorCode] enum
-# @rule: name = ref_exists(Lang.key)
+# @rule column name: ref_exists(Lang.key)
 # @preset
 10001|A_KEY|存在的
 10002|NOT_THERE|缺失的
@@ -110,7 +110,7 @@ cat > "$CONST" <<'EOF'
 # @meta has_preset: true
 
 [global/Const] constant
-# @rule: name = unique()
+# @rule column name: unique()
 # @preset
 max_level|int|100|cs|等级上限
 EOF

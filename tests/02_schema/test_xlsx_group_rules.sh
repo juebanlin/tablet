@@ -18,12 +18,12 @@ assert_file_exists "$SCHEMA_FILE"
 assert_file_contains "$SCHEMA_FILE" "table xlsx"
 
 # 规则写在段头之后（解析与位置无关）
-sed -i '/^\[xg\/XT\] table xlsx$/a # @rule: id = range(1, 10)' "$SCHEMA_FILE"
+sed -i '/^\[xg\/XT\] table xlsx$/a # @rule column id: range(1, 10)' "$SCHEMA_FILE"
 
 # 重新加载项目时把规则应用到 xlsx 组的节点上
 run_cli schema show --rules
 assert_exit 0
-assert_contains "id = range(1, 10)"
+assert_contains "column id: range(1, 10)"
 
 # 内置规则对 xlsx 组同样存在
 assert_contains "unique()"
