@@ -21,7 +21,7 @@ use backend::{
     ProjectSettings, RefPickerData, RuleItem, RulesPayload,
     SchemaImportPreview, SchemaOutlineGroup, SchemaPreview, SepInput, Snapshot, StructFieldUi,
     StructInfoUi, TemplateItem,
-    TypePickerInfo, TypePreview, UniverApplyResult, UniverGroupPayload, UniverOpenRequest,
+    TypePairCheck, TypePickerInfo, TypePreview, UniverApplyResult, UniverGroupPayload, UniverOpenRequest,
     ValidateUi,
 };
 
@@ -798,6 +798,18 @@ fn type_preview(
     })
 }
 
+#[tauri::command]
+fn type_pair_check(
+    state: tauri::State<'_, AppState>,
+    client: String,
+    server: String,
+) -> TypePairCheck {
+    lock(&state).map(|b| b.type_pair_check(client, server)).unwrap_or_else(|e| TypePairCheck {
+        compatible: false,
+        message: e,
+    })
+}
+
 // ── 原生文件对话框 ──────────────────────────────────────────
 #[tauri::command]
 fn pick_file(title: String, extensions: Vec<String>) -> Option<String> {
@@ -1222,6 +1234,7 @@ fn run_gui(workdir_arg: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             cell_issue,
             type_picker_info,
             type_preview,
+            type_pair_check,
             pick_file,
             pick_files,
             pick_save,

@@ -431,19 +431,72 @@
             <span>客户端类型</span>
             <label class="dts-off"><input type="checkbox" data-dts-off="client" /> 不导出</label>
           </div>
-          <div class="dts-current" data-dts-current="client">—</div>
-          <button class="btn" type="button" data-dts-pick="client">选择类型…</button>
+          <div class="dts-editor" data-dts-editor="client">
+            <div class="dts-tabs">
+              <button type="button" class="dts-tab active" data-dts-tab="data">数据类型</button>
+              <button type="button" class="dts-tab" data-dts-tab="ref">引用类型</button>
+            </div>
+            <div class="dts-data" data-dts-pane="data">
+              <aside class="dts-paradigms" data-dts-paradigms></aside>
+              <section class="dts-params">
+                <div class="dts-slots" data-dts-slots></div>
+                <div class="dts-preview">
+                  <div><span>结果</span><code data-dts-type>—</code></div>
+                  <div><span>示例</span><code data-dts-example>—</code></div>
+                  <div><span>Java</span><code data-dts-java>—</code></div>
+                  <div><span>Go</span><code data-dts-go>—</code></div>
+                  <div><span>Lua</span><code data-dts-lua>—</code></div>
+                </div>
+              </section>
+            </div>
+            <div class="dts-ref" data-dts-pane="ref" hidden>
+              <div class="dts-refbar">
+                <button type="button" class="chip active" data-dts-filter="all">全部</button>
+                <button type="button" class="chip" data-dts-filter="table">📊 表</button>
+                <button type="button" class="chip" data-dts-filter="enum">🔢 枚举</button>
+                <input class="input" data-dts-search placeholder="搜索名称" />
+              </div>
+              <div class="dts-reflist" data-dts-reflist></div>
+            </div>
+          </div>
         </section>
         <section class="dts-side" data-dts-side="server">
           <div class="dts-head">
             <span>服务端类型</span>
             <label class="dts-off"><input type="checkbox" data-dts-off="server" /> 不导出</label>
           </div>
-          <div class="dts-current" data-dts-current="server">—</div>
-          <button class="btn" type="button" data-dts-pick="server">选择类型…</button>
+          <div class="dts-editor" data-dts-editor="server">
+            <div class="dts-tabs">
+              <button type="button" class="dts-tab active" data-dts-tab="data">数据类型</button>
+              <button type="button" class="dts-tab" data-dts-tab="ref">引用类型</button>
+            </div>
+            <div class="dts-data" data-dts-pane="data">
+              <aside class="dts-paradigms" data-dts-paradigms></aside>
+              <section class="dts-params">
+                <div class="dts-slots" data-dts-slots></div>
+                <div class="dts-preview">
+                  <div><span>结果</span><code data-dts-type>—</code></div>
+                  <div><span>示例</span><code data-dts-example>—</code></div>
+                  <div><span>Java</span><code data-dts-java>—</code></div>
+                  <div><span>Go</span><code data-dts-go>—</code></div>
+                  <div><span>Lua</span><code data-dts-lua>—</code></div>
+                </div>
+              </section>
+            </div>
+            <div class="dts-ref" data-dts-pane="ref" hidden>
+              <div class="dts-refbar">
+                <button type="button" class="chip active" data-dts-filter="all">全部</button>
+                <button type="button" class="chip" data-dts-filter="table">📊 表</button>
+                <button type="button" class="chip" data-dts-filter="enum">🔢 枚举</button>
+                <input class="input" data-dts-search placeholder="搜索名称" />
+              </div>
+              <div class="dts-reflist" data-dts-reflist></div>
+            </div>
+          </div>
         </section>
       </div>
-      <div class="dts-hint">左右分别选择；某一侧不导出时勾选该侧「不导出」。</div>
+      <div class="dts-compat" id="dts-compat"></div>
+      <div class="dts-hint">左右分别选择；底部会用两侧类型自带示例校验规则。规则不兼容时请拆成两列分别导出，不要共用此列。</div>
       <div class="dts-result"><span>类型单元格：</span><code id="dts-result">—</code></div>
       <div class="ts-foot">
         <span class="ts-current" id="dts-error"></span>

@@ -723,6 +723,12 @@ pub struct TypePickerInfo {
 }
 
 #[derive(Serialize)]
+pub struct TypePairCheck {
+    pub compatible: bool,
+    pub message: String,
+}
+
+#[derive(Serialize)]
 pub struct TypePreview {
     pub valid: bool,
     pub type_string: String,
@@ -3279,6 +3285,62 @@ impl Backend {
             go: tt.go_decl(),
             lua: tt.lua_decl(),
             error: None,
+        }
+    }
+
+    pub fn type_pair_check(&self, client: String, server: String) -> TypePairCheck {
+        use tablet_core::types::TblType;
+        let c = client.trim();
+        let s = server.trim();
+        if c.is_empty() && s.is_empty() {
+            return TypePairCheck { compatible: true, message: "两侧都不导出".into() };
+        }
+        if c.is_empty() || s.is_empty() {
+            return TypePairCheck { compatible: true, message: "仅一侧导出".into() };
+        }
+        let (Some(tc), Some(ts)) = (TblType::parse(c), TblType::parse(s)) else {
+            return TypePairCheck { compatible: false, message: "类型无法识别".into() };
+        };
+        let is_free_text = |t: &TblType| {
+            matches!(t.paradigm, tablet_core::types::Paradigm::Base)
+                && matches!(
+                    t.params.first(),
+                    Some(tablet_core::types::TypeParam::Base(tablet_core::types::BaseType::Txt))
+                )
+        };
+        if is_free_text(&tc) || is_free_text(&ts) {
+            return TypePairCheck {
+                compatible: true,
+                message: "txt 按文本规则接受任意内容".into(),
+            };
+        }
+        let sep = self
+            .engine
+            .active()
+            .map(|p| p.schema.separators.clone())
+            .unwrap_or_default();
+        let c_example = tc.example_with_sep(&sep);
+        let s_example = ts.example_with_sep(&sep);
+        // 严格双向：两侧各自的示例都必须同时通过两侧规则，避免
+        // List<int> 的示例被 List<List<int>> 当成“只有一个内层列表”而误判兼容。
+        let c_ok = tc.validate_value(&c_example, &sep).is_none()
+            && ts.validate_value(&c_example, &sep).is_none();
+        let s_ok = tc.validate_value(&s_example, &sep).is_none()
+            && ts.validate_value(&s_example, &sep).is_none();
+        if c_ok && s_ok {
+            TypePairCheck {
+                compatible: true,
+                message: format!("规则兼容：示例 {c_example:?} / {s_example:?} 两侧均通过"),
+            }
+        } else {
+            TypePairCheck {
+                compatible: false,
+                message: format!(
+                    "规则不兼容：客户端示例 {c_example:?}：{}；服务端示例 {s_example:?}：{}；请拆成两列分别导出",
+                    if c_ok { "两侧通过" } else { "未同时通过两侧" },
+                    if s_ok { "两侧通过" } else { "未同时通过两侧" },
+                ),
+            }
         }
     }
 

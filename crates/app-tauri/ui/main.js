@@ -2549,8 +2549,9 @@ function confirmTypeSelector() {
 }
 
 // ── 双端异构类型（export: d）────────────────────────────
-// 两栏复用同一个「选择类型」对话框：点某一侧的选择按钮时，把该侧当前类型传进去。
+// 左右内嵌完整选择器，不再打开二级弹窗；两侧示例直接可见，并在底部提示分隔符是否一致。
 let dtsState = null;
+let dtsCheckSeq = 0;
 
 function splitDualType(raw) {
   const s = String(raw || "");
@@ -2558,47 +2559,195 @@ function splitDualType(raw) {
   return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 2)];
 }
 
-function renderDualType() {
-  const s = dtsState;
-  if (!s) return;
-  for (const side of ["client", "server"]) {
-    const off = !!s.off[side];
-    const box = document.querySelector(`[data-dts-side="${side}"]`);
-    box?.classList.toggle("dts-disabled", off);
-    const cur = document.querySelector(`[data-dts-current="${side}"]`);
-    if (cur) cur.textContent = off ? "不导出" : s.values[side] || "（未选择）";
-    const pick = document.querySelector(`[data-dts-pick="${side}"]`);
-    if (pick) pick.disabled = off;
-    const cb = document.querySelector(`[data-dts-off="${side}"]`);
-    if (cb) cb.checked = off;
+function makeDualSide(info, current) {
+  const idx = info.paradigm_index ?? 0;
+  const slots = info.paradigms[idx]?.slots || [];
+  return {
+    info,
+    tab: info.ref_name && info.allow_ref ? "ref" : "data",
+    paradigm: idx,
+    params: info.params && info.params.length ? [...info.params] : slots.map(() => "int"),
+    refName: info.ref_name || "",
+    filter: "all",
+    search: "",
+    preview: null,
+    lastType: String(current || "").trim(),
+    seq: 0,
+  };
+}
+
+function dualSideType(side, st) {
+  if (st.off[side]) return "";
+  const s = st.sides[side];
+  if (!s) return "";
+  if (s.tab === "ref") return s.refName ? `@${s.refName}` : "";
+  return s.preview?.valid ? s.preview.type_string : s.lastType || "";
+}
+
+function renderDualSide(side) {
+  const st = dtsState;
+  if (!st) return;
+  const s = st.sides[side];
+  const root = document.querySelector(`[data-dts-editor="${side}"]`);
+  if (!s || !root) return;
+  const off = !!st.off[side];
+  root.closest(".dts-side")?.classList.toggle("dts-disabled", off);
+  const cb = document.querySelector(`[data-dts-off="${side}"]`);
+  if (cb) cb.checked = off;
+  root.querySelectorAll("[data-dts-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.dtsTab === s.tab);
+  });
+  root.querySelectorAll("[data-dts-pane]").forEach((p) => {
+    p.hidden = p.dataset.dtsPane !== s.tab;
+  });
+  const plist = root.querySelector("[data-dts-paradigms]");
+  if (plist) {
+    plist.innerHTML = s.info.paradigms
+      .map((p, i) => `<div class="dts-paradigm${i === s.paradigm ? " active" : ""}" data-dts-paradigm="${i}">${escapeHtml(p.label)}</div>`)
+      .join("");
   }
-  const c = s.off.client ? "" : s.values.client;
-  const v = s.off.server ? "" : s.values.server;
-  const result = `${c}::${v}`;
+  const slots = root.querySelector("[data-dts-slots]");
+  if (slots) {
+    const p = s.info.paradigms[s.paradigm];
+    const base = p.index === 0 ? s.info.base_all : (p.bases || s.info.base_nestable);
+    slots.innerHTML = (p.slots || [])
+      .map((slot, i) => {
+        const opts = (slot.is_map_key ? s.info.map_keys : base).concat(
+          p.index === 0 || p.allow_ref_param === false ? [] : s.info.refs.map((r) => `@${r.name}`),
+        );
+        const cur = s.params[i] || "int";
+        const list = opts.includes(cur) ? opts : [cur, ...opts];
+        return `<label class="dts-field">${escapeHtml(slot.label || "参数")}
+          <select data-dts-slot="${i}" ${off ? "disabled" : ""}>${list
+            .map((v) => `<option value="${escapeHtml(v)}"${v === cur ? " selected" : ""}>${escapeHtml(v)}</option>`)
+            .join("")}</select></label>`;
+      })
+      .join("");
+  }
+  const rbar = root.querySelector("[data-dts-search]");
+  if (rbar) rbar.value = s.search;
+  root.querySelectorAll("[data-dts-filter]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.dtsFilter === s.filter);
+    b.disabled = off;
+  });
+  const rlist = root.querySelector("[data-dts-reflist]");
+  if (rlist) {
+    const q = s.search.toLowerCase();
+    const items = s.info.refs.filter(
+      (r) => (s.filter === "all" || (s.filter === "table") === r.is_table)
+        && (!q || r.name.toLowerCase().includes(q)),
+    );
+    rlist.innerHTML = items
+      .map((r) => `<div class="dts-refitem${r.name === s.refName ? " active" : ""}" data-dts-refitem="${escapeHtml(r.name)}">
+        <span>${r.is_struct ? "🧩" : r.is_table ? "📊" : "🔢"}</span><span>${escapeHtml(r.name)}</span>
+        <span class="meta">${r.is_struct ? "struct" : r.is_table ? "table" : "enum"}</span></div>`)
+      .join("") || `<div class="dts-refitem">（无匹配）</div>`;
+  }
+  const pv = s.preview || {};
+  const set = (sel, text) => { const el = root.querySelector(sel); if (el) el.textContent = text; };
+  set("[data-dts-type]", off ? "不导出" : (pv.valid ? pv.type_string : s.lastType || "—"));
+  set("[data-dts-example]", off ? "—" : (pv.example || "—"));
+  set("[data-dts-java]", off ? "—" : (pv.java || "—"));
+  set("[data-dts-go]", off ? "—" : (pv.go || "—"));
+  set("[data-dts-lua]", off ? "—" : (pv.lua || "—"));
+}
+
+function renderDualType() {
+  const st = dtsState;
+  if (!st) return;
+  renderDualSide("client");
+  renderDualSide("server");
+  const c = dualSideType("client", st);
+  const v = dualSideType("server", st);
   const out = $("dts-result");
-  if (out) out.textContent = result;
+  if (out) out.textContent = `${c}::${v}`;
   const ok = $("dts-ok");
+  const invalid = (!st.off.client && !c) || (!st.off.server && !v);
+  if (ok) ok.disabled = invalid;
   const err = $("dts-error");
-  if (ok) ok.disabled = false;
-  if (err) err.textContent = !c && !v ? "两侧都不导出（等价于 N）" : "";
+  if (err) err.textContent = invalid ? "请先选择有效的类型" : (!c && !v ? "两侧都不导出（等价于 N）" : "");
+  checkDualCompat();
+}
+
+async function checkDualCompat() {
+  const st = dtsState;
+  if (!st) return;
+  const seq = ++dtsCheckSeq;
+  const client = dualSideType("client", st);
+  const server = dualSideType("server", st);
+  const el = $("dts-compat");
+  try {
+    const r = await invoke("type_pair_check", { client, server });
+    if (seq !== dtsCheckSeq || dtsState !== st) return;
+    if (el) {
+      el.textContent = r.message || "";
+      el.classList.toggle("bad", !r.compatible);
+      el.classList.toggle("good", !!r.compatible);
+    }
+  } catch (e) {
+    if (seq === dtsCheckSeq && el) el.textContent = String(e);
+  }
+}
+
+async function updateDualSide(side) {
+  const st = dtsState;
+  if (!st) return;
+  const s = st.sides[side];
+  if (!s || st.off[side]) { renderDualType(); return; }
+  if (s.tab === "ref") {
+    const valid = !!s.refName;
+    s.preview = { valid, type_string: valid ? `@${s.refName}` : "", example: valid ? "（id）" : "—", java: valid ? "int" : "", go: valid ? "int32" : "", lua: valid ? "number" : "" };
+    if (valid) s.lastType = s.preview.type_string;
+    renderDualType();
+    return;
+  }
+  const seq = ++s.seq;
+  try {
+    const pv = await invoke("type_preview", { paradigm: s.paradigm, params: s.params });
+    if (seq !== s.seq || dtsState !== st) return;
+    s.preview = pv;
+    if (pv.valid) s.lastType = pv.type_string;
+    renderDualType();
+  } catch (e) {
+    if (seq !== s.seq || dtsState !== st) return;
+    s.preview = { valid: false, type_string: "", example: "", error: String(e) };
+    renderDualType();
+  }
 }
 
 /** 打开双端类型选择器；返回 Promise<string|null>。 */
 async function openDualTypeSelector(target) {
+  const sel = state.selected;
+  if (!sel || !sel.name) return null;
   if (dtsState) {
     dtsState.resolve?.(null);
     dtsState = null;
     $("dual-type-selector").hidden = true;
   }
   const [client, server] = splitDualType(target.current || "");
+  let infoC, infoS;
+  try {
+    [infoC, infoS] = await Promise.all([
+      invoke("type_picker_info", { group: sel.group, name: sel.name, current: client }),
+      invoke("type_picker_info", { group: sel.group, name: sel.name, current: server }),
+    ]);
+  } catch (e) {
+    addLocalLog(2, String(e));
+    return null;
+  }
   dtsState = {
     target,
-    values: { client, server },
+    sides: {
+      client: makeDualSide(infoC, client),
+      server: makeDualSide(infoS, server),
+    },
     off: { client: !client, server: !server },
     resolve: null,
   };
   $("dual-type-selector").hidden = false;
   renderDualType();
+  updateDualSide("client");
+  updateDualSide("server");
   return new Promise((resolve) => { if (dtsState) dtsState.resolve = resolve; });
 }
 
@@ -2611,41 +2760,77 @@ function closeDualTypeSelector(value) {
 }
 
 function initDualTypeSelector() {
-  $("dual-type-selector").addEventListener("click", async (e) => {
+  $("dual-type-selector").addEventListener("click", (e) => {
     if (e.target.closest("#dts-cancel")) return closeDualTypeSelector(null);
     if (e.target.closest("#dts-ok")) {
-      const s = dtsState;
-      if (!s) return;
-      const c = s.off.client ? "" : s.values.client;
-      const v = s.off.server ? "" : s.values.server;
+      const st = dtsState;
+      if (!st) return;
+      const c = dualSideType("client", st);
+      const v = dualSideType("server", st);
+      if ((!st.off.client && !c) || (!st.off.server && !v)) return;
       return closeDualTypeSelector(`${c}::${v}`);
     }
-    const pick = e.target.closest("[data-dts-pick]");
-    const current = e.target.closest("[data-dts-current]");
-    const side = pick?.dataset.dtsPick || current?.dataset.dtsCurrent;
-    if (side) {
-      const s = dtsState;
-      if (!s || s.off[side]) return;
-      $("dual-type-selector").hidden = true;
-      const value = await openTypeSelector({
-        ...s.target,
-        dual: false,
-        current: s.values[side] || "",
-      });
-      $("dual-type-selector").hidden = false;
-      if (value != null && dtsState === s) {
-        s.values[side] = value;
-        s.off[side] = false;
-        renderDualType();
+    const tab = e.target.closest("[data-dts-tab]");
+    if (tab && dtsState) {
+      const side = tab.closest("[data-dts-editor]")?.dataset.dtsEditor;
+      if (!side) return;
+      dtsState.sides[side].tab = tab.dataset.dtsTab;
+      if (tab.dataset.dtsTab === "ref" && !dtsState.sides[side].refName) {
+        dtsState.sides[side].refName = dtsState.sides[side].info.refs[0]?.name || "";
       }
+      renderDualType();
+      return;
+    }
+    const para = e.target.closest("[data-dts-paradigm]");
+    if (para && dtsState) {
+      const side = para.closest("[data-dts-editor]")?.dataset.dtsEditor;
+      if (!side) return;
+      const s = dtsState.sides[side];
+      s.paradigm = Number(para.dataset.dtsParadigm) || 0;
+      s.params = (s.info.paradigms[s.paradigm].slots || []).map(() => "int");
+      updateDualSide(side);
+      return;
+    }
+    const ref = e.target.closest("[data-dts-refitem]");
+    if (ref && dtsState) {
+      const side = ref.closest("[data-dts-editor]")?.dataset.dtsEditor;
+      if (!side || !ref.dataset.dtsRefitem) return;
+      dtsState.sides[side].refName = ref.dataset.dtsRefitem;
+      updateDualSide(side);
+      return;
+    }
+    const filter = e.target.closest("[data-dts-filter]");
+    if (filter && dtsState) {
+      const side = filter.closest("[data-dts-editor]")?.dataset.dtsEditor;
+      if (!side) return;
+      dtsState.sides[side].filter = filter.dataset.dtsFilter;
+      renderDualType();
     }
   });
-  $("dual-type-selector").addEventListener("change", (e) => {
-    const cb = e.target.closest("[data-dts-off]");
-    if (!cb || !dtsState) return;
-    const side = cb.dataset.dtsOff;
-    dtsState.off[side] = cb.checked;
+  $("dual-type-selector").addEventListener("input", (e) => {
+    const search = e.target.closest("[data-dts-search]");
+    if (!search || !dtsState) return;
+    const side = search.closest("[data-dts-editor]")?.dataset.dtsEditor;
+    if (!side) return;
+    dtsState.sides[side].search = search.value.trim();
     renderDualType();
+  });
+  $("dual-type-selector").addEventListener("change", (e) => {
+    const st = dtsState;
+    if (!st) return;
+    const off = e.target.closest("[data-dts-off]");
+    if (off) {
+      st.off[off.dataset.dtsOff] = off.checked;
+      renderDualType();
+      return;
+    }
+    const side = e.target.closest("[data-dts-editor]")?.dataset.dtsEditor;
+    if (!side) return;
+    const s = st.sides[side];
+    if (e.target.matches("[data-dts-slot]")) {
+      s.params[Number(e.target.dataset.dtsSlot)] = e.target.value;
+      updateDualSide(side);
+    }
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("dual-type-selector").hidden && $("modal").hidden) closeDualTypeSelector(null);
