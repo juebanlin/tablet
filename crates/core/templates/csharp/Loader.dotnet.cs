@@ -61,6 +61,51 @@ namespace {{NAMESPACE}}
         /// <summary>等价入口：Loader.LoadBin(a, b, ...) === LoadAllBin(a, b, ...)。</summary>
         public static void LoadBin(params string[] paths) => LoadAllBin(paths);
 
+        /// <summary>
+        /// 批量懒加载：与 LoadAllBin 接受相同的 bundle / 单节点文件 / 目录，
+        /// 但只登记表、不物化任何行；首次 `Tpl.Tbl_Get(id)` 才建索引并按需加载。
+        /// </summary>
+        public static void LoadAllLazy(params string[] paths)
+        {
+            EnsureTablesRegistered();
+            if (paths == null) return;
+            foreach (var pathOrDir in paths)
+            {
+                if (Directory.Exists(pathOrDir))
+                {
+                    var bundle = Path.Combine(pathOrDir, "config.bytes");
+                    if (File.Exists(bundle))
+                    {
+                        LoadBundleLazy(File.ReadAllBytes(bundle));
+                        continue;
+                    }
+                    foreach (var path in Directory.EnumerateFiles(pathOrDir, "*.bytes", SearchOption.AllDirectories))
+                        LoadPartLazy(Path.GetFileNameWithoutExtension(path), File.ReadAllBytes(path));
+                    continue;
+                }
+                var data = File.ReadAllBytes(pathOrDir);
+                if (TblBinTable.IsBundle(data)) LoadBundleLazy(data);
+                else LoadPartLazy(Path.GetFileNameWithoutExtension(pathOrDir), data);
+            }
+        }
+
+        /// <summary>等价入口：Loader.LoadLazyBin(a, b, ...) === LoadAllLazy(a, b, ...)。</summary>
+        public static void LoadLazyBin(params string[] paths) => LoadAllLazy(paths);
+
+        static void LoadBundleLazy(byte[] data)
+        {
+            var bundle = TblBinBundle.LoadFromBytes(data);
+            foreach (var name in bundle.Names)
+                if (TblRegistry.LazyTables.TryGetValue(name, out var load) && bundle.TryGetTable(name, out var t))
+                    load(t);
+        }
+
+        static void LoadPartLazy(string key, byte[] data)
+        {
+            var table = TblBinTable.LoadFromBytes(data);
+            if (TblRegistry.LazyTables.TryGetValue(key, out var load)) load(table);
+        }
+
         static void LoadBundle(byte[] data)
         {
             var bundle = TblBinBundle.LoadFromBytes(data);

@@ -63,6 +63,41 @@ namespace {{NAMESPACE}}
         /// <summary>等价入口：Loader.LoadBin(a, b, ...) === LoadAllBin(a, b, ...)。</summary>
         public static void LoadBin(params TextAsset[] assets) => LoadAllBin(assets);
 
+        /// <summary>从 Resources 子目录批量登记懒加载（bundle 或单节点 .bytes）。</summary>
+        public static void LoadAllLazy(string resourcesSubdir)
+            => LoadAllLazy(Resources.LoadAll<TextAsset>(resourcesSubdir));
+
+        /// <summary>
+        /// 批量懒加载：只登记表、不物化行；首次 `Tpl.Tbl_Get(id)` 才建索引并按需加载。
+        /// </summary>
+        public static void LoadAllLazy(params TextAsset[] assets)
+        {
+            EnsureTablesRegistered();
+            if (assets == null) return;
+            foreach (var ta in assets)
+            {
+                if (ta == null) continue;
+                var bytes = ta.bytes;
+                if (!TblBinTable.LooksLikeBin(bytes)) continue;
+                if (TblBinTable.IsBundle(bytes))
+                {
+                    var bundle = TblBinBundle.LoadFromBytes(bytes);
+                    foreach (var name in bundle.Names)
+                        if (TblRegistry.LazyTables.TryGetValue(name, out var load) && bundle.TryGetTable(name, out var t))
+                            load(t);
+                    continue;
+                }
+                var key = ta.name.EndsWith(".bytes", StringComparison.OrdinalIgnoreCase)
+                    ? ta.name.Substring(0, ta.name.Length - 6)
+                    : ta.name;
+                var table = TblBinTable.LoadFromBytes(bytes);
+                if (TblRegistry.LazyTables.TryGetValue(key, out var load2)) load2(table);
+            }
+        }
+
+        /// <summary>等价入口：Loader.LoadLazyBin(...) === LoadAllLazy(...)。</summary>
+        public static void LoadLazyBin(params TextAsset[] assets) => LoadAllLazy(assets);
+
         public static void LoadAll(string resourcesSubdir)
         {
             EnsureTablesRegistered();

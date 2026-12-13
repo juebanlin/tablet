@@ -68,6 +68,10 @@ namespace {{NAMESPACE}}
         public int[] RowIndexes;
         public int[] Scratch;
         public int[] Stamp;
+        /// <summary>共享 cell 的原始值池：cell 下标 → long[]/long[][]/long[][][]。</summary>
+        internal Dictionary<int, object> ValuePool;
+        /// <summary>已缓存的原始 long 数量，用于限制单列池的额外内存。</summary>
+        internal long PoolValues;
     }
     internal sealed class MapListMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; }
     internal sealed class MapMeta { public int[] ShapeStarts; public int[] KeyStarts; public int[] ValStarts; public int KeyStart; public int ValStart; public int Arity; }
@@ -130,6 +134,10 @@ namespace {{NAMESPACE}}
         public bool Packed;
         public byte BitWidth;
         public long PackedBase;
+        /// <summary>去重列的数值复合值池：唯一值下标 → 原始 long[]/long[][]。</summary>
+        internal Dictionary<int, object> ValuePool;
+        /// <summary>已缓存的原始 long 数量，用于限制单列池的额外内存。</summary>
+        internal long PoolValues;
     }
 
     public sealed class TblBinTable
@@ -1221,15 +1229,104 @@ namespace {{NAMESPACE}}
             lp.Values = vals;
         }
 
+        long[] DecodeLayered1Raw(LayeredMeta m, int cell)
+        {
+            int n = m.ShapeData[m.ShapeStart[cell]];
+            var raw = new long[n];
+            for (int i = 0; i < n; i++)
+                raw[i] = LayeredValue(m.Positions[i], m.Positions[i].StartAt(cell));
+            return raw;
+        }
+
+        long[][] DecodeLayered2Raw(LayeredMeta m, int cell)
+        {
+            int sc = m.ShapeStart[cell];
+            int oc = m.ShapeData[sc];
+            int gen = ++m.Gen;
+            int ci = sc + 1;
+            var raw = new long[oc][];
+            for (int o = 0; o < oc; o++)
+            {
+                int mc = m.ShapeData[ci++];
+                var inner = new long[mc];
+                for (int k = 0; k < mc; k++)
+                {
+                    if (m.Stamp[k] != gen)
+                    {
+                        m.Scratch[k] = m.Positions[k].StartAt(cell);
+                        m.Stamp[k] = gen;
+                    }
+                    inner[k] = LayeredValue(m.Positions[k], m.Scratch[k]++);
+                }
+                raw[o] = inner;
+            }
+            return raw;
+        }
+
+        long[][][] DecodeLayered3Raw(LayeredMeta m, int cell)
+        {
+            int sc = m.ShapeStart[cell];
+            int oc = m.ShapeData[sc];
+            int gen = ++m.Gen;
+            int ci = sc + 1;
+            var raw = new long[oc][][];
+            for (int o = 0; o < oc; o++)
+            {
+                int mc = m.ShapeData[ci++];
+                var mid = new long[mc][];
+                for (int mm = 0; mm < mc; mm++)
+                {
+                    int ic = m.ShapeData[ci++];
+                    var inner = new long[ic];
+                    for (int k = 0; k < ic; k++)
+                    {
+                        if (m.Stamp[k] != gen)
+                        {
+                            m.Scratch[k] = m.Positions[k].StartAt(cell);
+                            m.Stamp[k] = gen;
+                        }
+                        inner[k] = LayeredValue(m.Positions[k], m.Scratch[k]++);
+                    }
+                    mid[mm] = inner;
+                }
+                raw[o] = mid;
+            }
+            return raw;
+        }
+
+        bool LayeredShared(LayeredMeta m) =>
+            m.CellCount > 0 && m.CellCount < RowCount && m.CellCount <= 65536;
+
+        T[] RawToArray1<T>(long[] raw, Func<long, T> conv)
+        {
+            var arr = new T[raw.Length];
+            for (int i = 0; i < raw.Length; i++) arr[i] = conv(raw[i]);
+            return arr;
+        }
+
         List<T> ReadLayered1<T>(TblBinColumn c, int row, Func<long, T> conv)
         {
             if (c.Layered == null) c.Layered = BuildLayered(c);
             var m = c.Layered;
             int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
-            int n = m.ShapeData[m.ShapeStart[cell]];
-            var outList = new List<T>(n);
-            for (int i = 0; i < n; i++)
-                outList.Add(conv(LayeredValue(m.Positions[i], m.Positions[i].StartAt(cell))));
+            long[] raw;
+            if (LayeredShared(m))
+            {
+                if (m.ValuePool == null) m.ValuePool = new Dictionary<int, object>();
+                if (m.ValuePool.TryGetValue(cell, out var cached)) raw = (long[])cached;
+                else
+                {
+                    raw = DecodeLayered1Raw(m, cell);
+                    if (m.PoolValues + raw.Length <= ValuePoolBudget)
+                    {
+                        m.ValuePool[cell] = raw;
+                        m.PoolValues += raw.Length;
+                    }
+                }
+            }
+            else raw = DecodeLayered1Raw(m, cell);
+            var outList = new List<T>(raw.Length);
+            for (int i = 0; i < raw.Length; i++) outList.Add(conv(raw[i]));
             return outList;
         }
 
@@ -1238,24 +1335,29 @@ namespace {{NAMESPACE}}
             if (c.Layered == null) c.Layered = BuildLayered(c);
             var m = c.Layered;
             int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
-            int sc = m.ShapeStart[cell];
-            int oc = m.ShapeData[sc];
-            int gen = ++m.Gen;
-            int ci = sc + 1;
-            var outer = new List<List<T>>(oc);
-            for (int o = 0; o < oc; o++)
+            long[][] raw;
+            if (LayeredShared(m))
             {
-                int mc = m.ShapeData[ci++];
-                var inner = new List<T>(mc);
-                for (int k = 0; k < mc; k++)
+                if (m.ValuePool == null) m.ValuePool = new Dictionary<int, object>();
+                if (m.ValuePool.TryGetValue(cell, out var cached)) raw = (long[][])cached;
+                else
                 {
-                    if (m.Stamp[k] != gen)
+                    raw = DecodeLayered2Raw(m, cell);
+                    long n = RawLen(raw);
+                    if (m.PoolValues + n <= ValuePoolBudget)
                     {
-                        m.Scratch[k] = m.Positions[k].StartAt(cell);
-                        m.Stamp[k] = gen;
+                        m.ValuePool[cell] = raw;
+                        m.PoolValues += n;
                     }
-                    inner.Add(conv(LayeredValue(m.Positions[k], m.Scratch[k]++)));
                 }
+            }
+            else raw = DecodeLayered2Raw(m, cell);
+            var outer = new List<List<T>>(raw.Length);
+            for (int o = 0; o < raw.Length; o++)
+            {
+                var rowVals = raw[o];
+                var inner = new List<T>(rowVals.Length);
+                for (int i = 0; i < rowVals.Length; i++) inner.Add(conv(rowVals[i]));
                 outer.Add(inner);
             }
             return outer;
@@ -1266,28 +1368,33 @@ namespace {{NAMESPACE}}
             if (c.Layered == null) c.Layered = BuildLayered(c);
             var m = c.Layered;
             int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
-            int sc = m.ShapeStart[cell];
-            int oc = m.ShapeData[sc];
-            int gen = ++m.Gen;
-            int ci = sc + 1;
-            var outer = new List<List<List<T>>>(oc);
-            for (int o = 0; o < oc; o++)
+            long[][][] raw;
+            if (LayeredShared(m))
             {
-                int mc = m.ShapeData[ci++];
-                var mid = new List<List<T>>(mc);
-                for (int mm = 0; mm < mc; mm++)
+                if (m.ValuePool == null) m.ValuePool = new Dictionary<int, object>();
+                if (m.ValuePool.TryGetValue(cell, out var cached)) raw = (long[][][])cached;
+                else
                 {
-                    int ic = m.ShapeData[ci++];
-                    var inner = new List<T>(ic);
-                    for (int k = 0; k < ic; k++)
+                    raw = DecodeLayered3Raw(m, cell);
+                    long n = RawLen(raw);
+                    if (m.PoolValues + n <= ValuePoolBudget)
                     {
-                        if (m.Stamp[k] != gen)
-                        {
-                            m.Scratch[k] = m.Positions[k].StartAt(cell);
-                            m.Stamp[k] = gen;
-                        }
-                        inner.Add(conv(LayeredValue(m.Positions[k], m.Scratch[k]++)));
+                        m.ValuePool[cell] = raw;
+                        m.PoolValues += n;
                     }
+                }
+            }
+            else raw = DecodeLayered3Raw(m, cell);
+            var outer = new List<List<List<T>>>(raw.Length);
+            for (int o = 0; o < raw.Length; o++)
+            {
+                var midVals = raw[o];
+                var mid = new List<List<T>>(midVals.Length);
+                for (int mm = 0; mm < midVals.Length; mm++)
+                {
+                    var innerVals = midVals[mm];
+                    var inner = new List<T>(innerVals.Length);
+                    for (int k = 0; k < innerVals.Length; k++) inner.Add(conv(innerVals[k]));
                     mid.Add(inner);
                 }
                 outer.Add(mid);
@@ -1300,11 +1407,23 @@ namespace {{NAMESPACE}}
             if (c.Layered == null) c.Layered = BuildLayered(c);
             var m = c.Layered;
             int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
-            int n = m.ShapeData[m.ShapeStart[cell]];
-            var arr = new T[n];
-            for (int i = 0; i < n; i++)
-                arr[i] = conv(LayeredValue(m.Positions[i], m.Positions[i].StartAt(cell)));
-            return arr;
+            long[] raw;
+            if (LayeredShared(m))
+            {
+                if (m.ValuePool == null) m.ValuePool = new Dictionary<int, object>();
+                if (m.ValuePool.TryGetValue(cell, out var cached)) raw = (long[])cached;
+                else
+                {
+                    raw = DecodeLayered1Raw(m, cell);
+                    if (m.PoolValues + raw.Length <= ValuePoolBudget)
+                    {
+                        m.ValuePool[cell] = raw;
+                        m.PoolValues += raw.Length;
+                    }
+                }
+            }
+            else raw = DecodeLayered1Raw(m, cell);
+            return RawToArray1(raw, conv);
         }
 
         T[][] ReadLayeredArray2<T>(TblBinColumn c, int row, Func<long, T> conv)
@@ -1312,26 +1431,25 @@ namespace {{NAMESPACE}}
             if (c.Layered == null) c.Layered = BuildLayered(c);
             var m = c.Layered;
             int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
-            int sc = m.ShapeStart[cell];
-            int oc = m.ShapeData[sc];
-            int gen = ++m.Gen;
-            int ci = sc + 1;
-            var outer = new T[oc][];
-            for (int o = 0; o < oc; o++)
+            long[][] raw;
+            if (LayeredShared(m))
             {
-                int mc = m.ShapeData[ci++];
-                var inner = new T[mc];
-                for (int k = 0; k < mc; k++)
+                if (m.ValuePool == null) m.ValuePool = new Dictionary<int, object>();
+                if (m.ValuePool.TryGetValue(cell, out var cached)) raw = (long[][])cached;
+                else
                 {
-                    if (m.Stamp[k] != gen)
+                    raw = DecodeLayered2Raw(m, cell);
+                    long n = RawLen(raw);
+                    if (m.PoolValues + n <= ValuePoolBudget)
                     {
-                        m.Scratch[k] = m.Positions[k].StartAt(cell);
-                        m.Stamp[k] = gen;
+                        m.ValuePool[cell] = raw;
+                        m.PoolValues += n;
                     }
-                    inner[k] = conv(LayeredValue(m.Positions[k], m.Scratch[k]++));
                 }
-                outer[o] = inner;
             }
+            else raw = DecodeLayered2Raw(m, cell);
+            var outer = new T[raw.Length][];
+            for (int o = 0; o < raw.Length; o++) outer[o] = RawToArray1(raw[o], conv);
             return outer;
         }
 
@@ -1340,33 +1458,50 @@ namespace {{NAMESPACE}}
             if (c.Layered == null) c.Layered = BuildLayered(c);
             var m = c.Layered;
             int cell = m.RowIndexes == null ? row : m.RowIndexes[row];
-            int sc = m.ShapeStart[cell];
-            int oc = m.ShapeData[sc];
-            int gen = ++m.Gen;
-            int ci = sc + 1;
-            var outer = new T[oc][][];
-            for (int o = 0; o < oc; o++)
+            long[][][] raw;
+            if (LayeredShared(m))
             {
-                int mc = m.ShapeData[ci++];
-                var mid = new T[mc][];
-                for (int mm = 0; mm < mc; mm++)
+                if (m.ValuePool == null) m.ValuePool = new Dictionary<int, object>();
+                if (m.ValuePool.TryGetValue(cell, out var cached)) raw = (long[][][])cached;
+                else
                 {
-                    int ic = m.ShapeData[ci++];
-                    var inner = new T[ic];
-                    for (int k = 0; k < ic; k++)
+                    raw = DecodeLayered3Raw(m, cell);
+                    long n = RawLen(raw);
+                    if (m.PoolValues + n <= ValuePoolBudget)
                     {
-                        if (m.Stamp[k] != gen)
-                        {
-                            m.Scratch[k] = m.Positions[k].StartAt(cell);
-                            m.Stamp[k] = gen;
-                        }
-                        inner[k] = conv(LayeredValue(m.Positions[k], m.Scratch[k]++));
+                        m.ValuePool[cell] = raw;
+                        m.PoolValues += n;
                     }
-                    mid[mm] = inner;
                 }
+            }
+            else raw = DecodeLayered3Raw(m, cell);
+            var outer = new T[raw.Length][][];
+            for (int o = 0; o < raw.Length; o++)
+            {
+                var midVals = raw[o];
+                var mid = new T[midVals.Length][];
+                for (int mm = 0; mm < midVals.Length; mm++) mid[mm] = RawToArray1(midVals[mm], conv);
                 outer[o] = mid;
             }
             return outer;
+        }
+
+        /// <summary>单列值池最多缓存 1M 个 long（约 8MB），超过后只解码不入池。</summary>
+        const long ValuePoolBudget = 1_000_000;
+
+        static long RawLen(long[][] raw)
+        {
+            long n = 0;
+            for (int i = 0; i < raw.Length; i++) n += raw[i].Length;
+            return n;
+        }
+
+        static long RawLen(long[][][] raw)
+        {
+            long n = 0;
+            for (int i = 0; i < raw.Length; i++)
+                for (int j = 0; j < raw[i].Length; j++) n += raw[i][j].Length;
+            return n;
         }
 
         static void AddLeaves(int[] shape, int[] totalLeaves)
@@ -1603,8 +1738,36 @@ namespace {{NAMESPACE}}
             if (c.Num1 == null) c.Num1 = BuildNum1(c);
             int count = c.Num1.Starts[row + 1] - c.Num1.Starts[row];
             int leaf = c.Num1.Starts[row];
-            var outList = new List<T>(count);
-            for (int i = 0; i < count; i++) outList.Add(conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, c.Num1.PackedStart)));
+            // 去重列：唯一值被多行共享时缓存原始 long[]，避免每行重复 bit 解码。
+            // 只在确实有共享、且唯一值数量可控时启用，避免为全唯一列白白多占内存。
+            long[] raw;
+            if (c.Count > 0 && c.Count < RowCount && c.Count <= 65536)
+            {
+                if (c.ValuePool == null) c.ValuePool = new Dictionary<int, object>();
+                if (c.ValuePool.TryGetValue(row, out var pooled))
+                {
+                    raw = (long[])pooled;
+                }
+                else
+                {
+                    raw = new long[count];
+                    for (int i = 0; i < count; i++)
+                        raw[i] = c.PackedBase + (long)ReadPackedAt(c, leaf + i, c.Num1.PackedStart);
+                    if (c.PoolValues + raw.Length <= ValuePoolBudget)
+                    {
+                        c.ValuePool[row] = raw;
+                        c.PoolValues += raw.Length;
+                    }
+                }
+            }
+            else
+            {
+                raw = new long[count];
+                for (int i = 0; i < count; i++)
+                    raw[i] = c.PackedBase + (long)ReadPackedAt(c, leaf + i, c.Num1.PackedStart);
+            }
+            var outList = new List<T>(raw.Length);
+            for (int i = 0; i < raw.Length; i++) outList.Add(conv(raw[i]));
             return outList;
         }
 
@@ -1617,6 +1780,43 @@ namespace {{NAMESPACE}}
             if (c.Tag != TagNum2I32 && c.Tag != TagNum2I64)
                 throw new InvalidOperationException("该列不是二维数值列表");
             if (c.Num2 == null) c.Num2 = BuildNum2(c);
+            bool pooled = c.Count > 0 && c.Count < RowCount && c.Count <= 65536;
+            long[][] raw;
+            if (pooled)
+            {
+                if (c.ValuePool == null) c.ValuePool = new Dictionary<int, object>();
+                if (c.ValuePool.TryGetValue(row, out var cached))
+                {
+                    raw = (long[][])cached;
+                }
+                else
+                {
+                    raw = DecodeNum2Raw(c, row);
+                    long n = RawLen(raw);
+                    if (c.PoolValues + n <= ValuePoolBudget)
+                    {
+                        c.ValuePool[row] = raw;
+                        c.PoolValues += n;
+                    }
+                }
+            }
+            else
+            {
+                raw = DecodeNum2Raw(c, row);
+            }
+            var outer = new List<List<T>>(raw.Length);
+            for (int o = 0; o < raw.Length; o++)
+            {
+                var rowVals = raw[o];
+                var inner = new List<T>(rowVals.Length);
+                for (int i = 0; i < rowVals.Length; i++) inner.Add(conv(rowVals[i]));
+                outer.Add(inner);
+            }
+            return outer;
+        }
+
+        long[][] DecodeNum2Raw(TblBinColumn c, int row)
+        {
             int shapePos = c.Num2.ShapeStarts[row];
             byte countWidth = Data[c.Offset + 13];
             int outN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
@@ -1624,15 +1824,15 @@ namespace {{NAMESPACE}}
             for (int o = 0; o < outN; o++) shape[o] = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
             int leaf = c.Num2.Starts[row];
             int packedStart = c.Num2.PackedStart;
-            var outer = new List<List<T>>(shape.Length);
-            for (int o = 0; o < shape.Length; o++)
+            var raw = new long[outN][];
+            for (int o = 0; o < outN; o++)
             {
-                var inner = new List<T>(shape[o]);
-                for (int i = 0; i < shape[o]; i++)
-                    inner.Add(conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart)));
-                outer.Add(inner);
+                var inner = new long[shape[o]];
+                for (int i = 0; i < inner.Length; i++)
+                    inner[i] = c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart);
+                raw[o] = inner;
             }
-            return outer;
+            return raw;
         }
 
         // 原生数组：按 count/shape 精确分配，不经过 List<T> 再转换。
@@ -1647,9 +1847,34 @@ namespace {{NAMESPACE}}
             if (c.Num1 == null) c.Num1 = BuildNum1(c);
             int count = c.Num1.Starts[row + 1] - c.Num1.Starts[row];
             int leaf = c.Num1.Starts[row];
-            var arr = new T[count];
-            for (int i = 0; i < count; i++)
-                arr[i] = conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, c.Num1.PackedStart));
+            long[] raw;
+            if (c.Count > 0 && c.Count < RowCount && c.Count <= 65536)
+            {
+                if (c.ValuePool == null) c.ValuePool = new Dictionary<int, object>();
+                if (c.ValuePool.TryGetValue(row, out var pooled))
+                {
+                    raw = (long[])pooled;
+                }
+                else
+                {
+                    raw = new long[count];
+                    for (int i = 0; i < count; i++)
+                        raw[i] = c.PackedBase + (long)ReadPackedAt(c, leaf + i, c.Num1.PackedStart);
+                    if (c.PoolValues + raw.Length <= ValuePoolBudget)
+                    {
+                        c.ValuePool[row] = raw;
+                        c.PoolValues += raw.Length;
+                    }
+                }
+            }
+            else
+            {
+                raw = new long[count];
+                for (int i = 0; i < count; i++)
+                    raw[i] = c.PackedBase + (long)ReadPackedAt(c, leaf + i, c.Num1.PackedStart);
+            }
+            var arr = new T[raw.Length];
+            for (int i = 0; i < raw.Length; i++) arr[i] = conv(raw[i]);
             return arr;
         }
 
@@ -1662,19 +1887,35 @@ namespace {{NAMESPACE}}
             if (c.Tag != TagNum2I32 && c.Tag != TagNum2I64)
                 throw new InvalidOperationException("该列不是二维数值数组");
             if (c.Num2 == null) c.Num2 = BuildNum2(c);
-            int shapePos = c.Num2.ShapeStarts[row];
-            byte countWidth = Data[c.Offset + 13];
-            int outN = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
-            var shape = new int[outN];
-            for (int o = 0; o < outN; o++) shape[o] = ReadCountAt(c.Offset + 14, ref shapePos, countWidth);
-            int leaf = c.Num2.Starts[row];
-            int packedStart = c.Num2.PackedStart;
-            var outer = new T[outN][];
-            for (int o = 0; o < outN; o++)
+            long[][] raw;
+            if (c.Count > 0 && c.Count < RowCount && c.Count <= 65536)
             {
-                var inner = new T[shape[o]];
-                for (int i = 0; i < inner.Length; i++)
-                    inner[i] = conv(c.PackedBase + (long)ReadPackedAt(c, leaf++, packedStart));
+                if (c.ValuePool == null) c.ValuePool = new Dictionary<int, object>();
+                if (c.ValuePool.TryGetValue(row, out var cached))
+                {
+                    raw = (long[][])cached;
+                }
+                else
+                {
+                    raw = DecodeNum2Raw(c, row);
+                    long n = RawLen(raw);
+                    if (c.PoolValues + n <= ValuePoolBudget)
+                    {
+                        c.ValuePool[row] = raw;
+                        c.PoolValues += n;
+                    }
+                }
+            }
+            else
+            {
+                raw = DecodeNum2Raw(c, row);
+            }
+            var outer = new T[raw.Length][];
+            for (int o = 0; o < raw.Length; o++)
+            {
+                var rowVals = raw[o];
+                var inner = new T[rowVals.Length];
+                for (int i = 0; i < rowVals.Length; i++) inner[i] = conv(rowVals[i]);
                 outer[o] = inner;
             }
             return outer;

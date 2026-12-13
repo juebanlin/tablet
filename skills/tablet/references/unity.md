@@ -143,6 +143,15 @@ HeroTpl.Tbl_ScanRaw(allBytes, (t, row) => { ... });        // 原始表 + 行号
 > 同名字段时继续作为兼容别名生成。`Row` / `RowVisitor` 遇到同名字段时自动变为
 > `Tbl_Row` / `Tbl_RowVisitor`；Struct 的 `Parse` 系列同理。
 
+补充：
+
+- `Tbl_Scan*` / `Tbl_TryLoadAll` / `Tbl_TryLoadLazy` 同时接受全量 bundle 和
+  `--bin-split` 的单表 `.bytes`，split 表不用先拼回 bundle；
+- `Loader.LoadAllLazy(paths)`（别名 `LoadLazyBin`）批量登记懒加载，只登记不物化；
+- lazy 下 `Tbl_All` 只含已物化行，总行数用 `Tbl_Count`；需要全表时调
+  `Tbl_MaterializeAll()`；
+- 去重 cell 会缓存原始数值值池，减少重复 bit 解码，返回的容器仍是每次新建。
+
 - 懒加载索引：id 有序时 `int[] + 二分`，无序时退回 `Dictionary`；多次 `LoadLazy` 按顺序合并，
   后加载同 id 覆盖先加载；`All` 只反映已物化行，`Count` 是去重后行数；
 - `Scan<Field>` 只解码 id + 单列，适合条件匹配 / 聚合；`Scan(Row)` 访问复合字段时仍会为该行分配

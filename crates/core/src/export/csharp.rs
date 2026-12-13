@@ -660,6 +660,7 @@ struct CsToolNames {
     lazy_load: String,
     contains: String,
     count: String,
+    materialize_all: String,
     scan: String,
     scan_raw: String,
     row: String,
@@ -707,6 +708,8 @@ impl CsToolNames {
         push_alias(&mut used, &mut aliases, "Contains", &contains);
         let count = tool_name("Count");
         push_alias(&mut used, &mut aliases, "Count", &count);
+        let materialize_all = tool_name("MaterializeAll");
+        push_alias(&mut used, &mut aliases, "MaterializeAll", &materialize_all);
         let scan = tool_name("Scan");
         push_alias(&mut used, &mut aliases, "Scan", &scan);
         let scan_raw = tool_name("ScanRaw");
@@ -740,7 +743,7 @@ impl CsToolNames {
 
         Self {
             get, all, load_bin, try_load_all, load_all, load_lazy, try_load_lazy, lazy_load,
-            contains, count, scan, scan_raw, row, row_visitor, row_index,
+            contains, count, materialize_all, scan, scan_raw, row, row_visitor, row_index,
             aliases, scan_fields,
         }
     }
@@ -794,6 +797,7 @@ fn gen_table_class(table: &Table, ns: &str, runtime: CSharpRuntime, enum_names: 
     writeln!(s).unwrap();
     writeln!(s, "        static {}() {{", cls).unwrap();
     writeln!(s, "            TblRegistry.BinTables[\"{}\"] = {};", table.name, names.load_bin).unwrap();
+    writeln!(s, "            TblRegistry.LazyTables[\"{}\"] = {};", table.name, names.load_lazy).unwrap();
     writeln!(s, "            TblRegistry.Tables[\"{}\"] = (rows, sep) => {{", table.name).unwrap();
     writeln!(s, "                _data.Clear();").unwrap();
     writeln!(s, "                foreach (var r in rows) {{").unwrap();
@@ -1042,6 +1046,17 @@ fn gen_table_load_bin(
     }
     writeln!(s, "            return obj;").unwrap();
     writeln!(s, "        }}").unwrap();
+    // 全量 bundle 与 --bin-split 的单表 payload 都接受；单表时用 payload 里的表名校验 key。
+    writeln!(s).unwrap();
+    writeln!(s, "        static bool _TryScanTable(string key, byte[] allBytes, out TblBinTable t) {{").unwrap();
+    writeln!(s, "            if (TblBinTable.IsBundle(allBytes)) {{").unwrap();
+    writeln!(s, "                var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
+    writeln!(s, "                return bundle.TryGetTable(key, out t);").unwrap();
+    writeln!(s, "            }}").unwrap();
+    writeln!(s, "            // 单表 payload 头里没有表名；按传入的 key 直接解析，后续 Validate 会校验 schema。").unwrap();
+    writeln!(s, "            t = TblBinTable.LoadFromBytes(allBytes);").unwrap();
+    writeln!(s, "            return true;").unwrap();
+    writeln!(s, "        }}").unwrap();
 
     // 1) 急加载。
     writeln!(s).unwrap();
@@ -1061,8 +1076,7 @@ fn gen_table_load_bin(
     writeln!(s).unwrap();
     writeln!(s, "        /// <summary>从全量聚合包按表名加载；找不到返回 false，不抛异常。</summary>").unwrap();
     writeln!(s, "        public static bool {}(string key, byte[] allBytes) {{", names.try_load_all).unwrap();
-    writeln!(s, "            var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
-    writeln!(s, "            if (!bundle.TryGetTable(key, out var t)) return false;").unwrap();
+    writeln!(s, "            if (!_TryScanTable(key, allBytes, out var t)) return false;").unwrap();
     writeln!(s, "            {}(t);", names.load_bin).unwrap();
     writeln!(s, "            return true;").unwrap();
     writeln!(s, "        }}").unwrap();
@@ -1097,8 +1111,7 @@ fn gen_table_load_bin(
         writeln!(s, "        public static void {}(TblBinTable t) => {}(t);", alias, names.load_lazy).unwrap();
     }
     writeln!(s, "        public static bool {}(string key, byte[] allBytes) {{", names.try_load_lazy).unwrap();
-    writeln!(s, "            var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
-    writeln!(s, "            if (!bundle.TryGetTable(key, out var t)) return false;").unwrap();
+    writeln!(s, "            if (!_TryScanTable(key, allBytes, out var t)) return false;").unwrap();
     writeln!(s, "            {}(t);", names.load_lazy).unwrap();
     writeln!(s, "            return true;").unwrap();
     writeln!(s, "        }}").unwrap();
@@ -1170,6 +1183,20 @@ fn gen_table_load_bin(
     if let Some(alias) = names.alias_of(&names.count) {
         writeln!(s, "        public static int {} => {};", alias, names.count).unwrap();
     }
+    writeln!(s, "        /// <summary>把懒加载登记的全部行物化进 _data，并返回完整行表；急加载时直接返回现有数据。</summary>").unwrap();
+    writeln!(s, "        public static IReadOnlyDictionary<int, {}> {}() {{", cls, names.materialize_all).unwrap();
+    writeln!(s, "            if (_lazyTables.Count > 0) {{").unwrap();
+    writeln!(s, "                for (int ti = 0; ti < _lazyTables.Count; ti++) {{").unwrap();
+    writeln!(s, "                    var t = _lazyTables[ti];").unwrap();
+    writeln!(s, "                    for (int i = 0; i < t.RowCount; i++) {{ var obj = _LoadRow(t, i); _data[obj.Id] = obj; }}").unwrap();
+    writeln!(s, "                }}").unwrap();
+    writeln!(s, "                _ClearLazySources();").unwrap();
+    writeln!(s, "            }}").unwrap();
+    writeln!(s, "            return _data;").unwrap();
+    writeln!(s, "        }}").unwrap();
+    if let Some(alias) = names.alias_of(&names.materialize_all) {
+        writeln!(s, "        public static IReadOnlyDictionary<int, {}> {}() => {}();", cls, alias, names.materialize_all).unwrap();
+    }
 
     // 3) 扫描：Row 是结构体，属性按需解码；不创建行对象。
     writeln!(s).unwrap();
@@ -1200,8 +1227,7 @@ fn gen_table_load_bin(
     writeln!(s, "        public delegate void {}(in {} row);", names.row_visitor, names.row).unwrap();
     writeln!(s, "        /// <summary>只扫描、不创建行对象；返回 false 表示 bundle 里没有该表。</summary>").unwrap();
     writeln!(s, "        public static bool {}(string key, byte[] allBytes, {} visit) {{", names.scan, names.row_visitor).unwrap();
-    writeln!(s, "            var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
-    writeln!(s, "            if (!bundle.TryGetTable(key, out var t)) return false;").unwrap();
+    writeln!(s, "            if (!_TryScanTable(key, allBytes, out var t)) return false;").unwrap();
     writeln!(s, "            {validate}").unwrap();
     writeln!(s, "            for (int i = 0; i < t.RowCount; i++) {{ var r = new {}(t, i); visit(in r); }}", names.row).unwrap();
     writeln!(s, "            return true;").unwrap();
@@ -1213,8 +1239,7 @@ fn gen_table_load_bin(
     }
     writeln!(s, "        /// <summary>高级扫描：给原始表 + 行号，不创建行对象。</summary>").unwrap();
     writeln!(s, "        public static bool {}(string key, byte[] allBytes, Action<TblBinTable, int> visit) {{", names.scan_raw).unwrap();
-    writeln!(s, "            var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
-    writeln!(s, "            if (!bundle.TryGetTable(key, out var t)) return false;").unwrap();
+    writeln!(s, "            if (!_TryScanTable(key, allBytes, out var t)) return false;").unwrap();
     writeln!(s, "            {validate}").unwrap();
     writeln!(s, "            for (int i = 0; i < t.RowCount; i++) visit(t, i);").unwrap();
     writeln!(s, "            return true;").unwrap();
@@ -1233,8 +1258,7 @@ fn gen_table_load_bin(
         let typ = cs_field_type_structs(&f.tbl_type, enum_names, structs, json_structs);
         writeln!(s).unwrap();
         writeln!(s, "        public static bool {}(string key, byte[] allBytes, Action<int, {}> visit) {{", canonical, typ).unwrap();
-        writeln!(s, "            var bundle = TblBinBundle.LoadFromBytes(allBytes);").unwrap();
-        writeln!(s, "            if (!bundle.TryGetTable(key, out var t)) return false;").unwrap();
+        writeln!(s, "            if (!_TryScanTable(key, allBytes, out var t)) return false;").unwrap();
         writeln!(s, "            {validate}").unwrap();
         writeln!(s, "            int idCol = t.ColumnIndex(\"id\");").unwrap();
         writeln!(s, "            for (int i = 0; i < t.RowCount; i++) {{").unwrap();
@@ -1644,6 +1668,37 @@ using System;"), "got:
         assert!(src.contains("Array.Clear(rank, 0, rank.Length);"));
         assert!(src.contains("Array.Clear(rankM, 0, rankM.Length);"));
         assert!(src.contains("Array.Clear(rankL, 0, rankL.Length);"));
+    }
+
+    #[test]
+    fn scan_accepts_split_table_bytes_and_registers_lazy() {
+        let table = super::super::test_fixtures::table("T", vec![
+            super::super::test_fixtures::field("id", "ID", "int"),
+            super::super::test_fixtures::field("value", "值", "int"),
+        ]);
+        let mut code = String::new();
+        gen_table_load_bin(&mut code, &table, "TTpl", CSharpRuntime::Dotnet, &no_enums(),
+            &HashSet::new(), &HashSet::new());
+        assert!(code.contains("static bool _TryScanTable(string key, byte[] allBytes, out TblBinTable t)"), "got:\n{code}");
+        assert!(code.contains("TblBinTable.IsBundle(allBytes)"), "got:\n{code}");
+        assert!(code.contains("TblBinTable.LoadFromBytes(allBytes)"), "got:\n{code}");
+        assert!(code.contains("Tbl_MaterializeAll()"), "got:\n{code}");
+        // Scan / ScanRaw / 单列 Scan 都走同一入口。
+        assert!(code.contains("if (!_TryScanTable(key, allBytes, out var t)) return false;"), "got:\n{code}");
+
+        let class = gen_table_class(&table, "NS", CSharpRuntime::Dotnet, &no_enums(),
+            &HashSet::new(), &HashSet::new(), false);
+        assert!(class.contains("TblRegistry.LazyTables[\"T\"] = Tbl_LoadLazy;"), "got:\n{class}");
+        assert!(class.contains("TblRegistry.BinTables[\"T\"] = Tbl_LoadBin;"), "got:\n{class}");
+    }
+
+    #[test]
+    fn bin_template_has_composite_value_pool() {
+        let src = include_str!("../../templates/csharp/TblBin.cs");
+        assert!(src.contains("internal Dictionary<int, object> ValuePool;"));
+        assert!(src.contains("bool LayeredShared(LayeredMeta m)"));
+        assert!(src.contains("DecodeLayered2Raw"));
+        assert!(src.contains("DecodeNum2Raw"));
     }
 
     #[test]
