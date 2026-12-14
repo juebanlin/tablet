@@ -188,6 +188,21 @@ pub enum ExportAction {
         /// 导出 XML 数据
         #[arg(long)]
         xml: bool,
+        /// 导出 CSV 数据（每个节点一个 `<Node>.csv`）
+        #[arg(long)]
+        csv: bool,
+        /// CSV 可选列过滤：client（cs+c）/ server（cs+s）/ all（默认，同 JSON/XML 全集）
+        #[arg(long, value_name = "client|server|all", default_value = "all")]
+        csv_side: String,
+        /// CSV 表头后插入一行类型声明（按 --csv-side；all 用 canonical）
+        #[arg(long)]
+        csv_types: bool,
+        /// CSV 额外导出 enum（默认只导 table + constant）
+        #[arg(long)]
+        csv_enums: bool,
+        /// CSV 附带 `_meta.csv`（file,kind：区分 table/constant/enum/struct）
+        #[arg(long)]
+        csv_meta: bool,
         /// 导出二进制数据（Table/Constant；默认全项目一个 config.bytes）
         #[arg(long)]
         bin: bool,

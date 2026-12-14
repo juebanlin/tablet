@@ -824,7 +824,7 @@ tablet-cli schema convert-group --group hero --storage tbl --drop-private-sheets
 
 | 子命令 | 职责 | 粒度控制 |
 |--------|------|---------|
-| `export data` | 导出数据文件（JSON/XML/二进制） | 支持 --group/--node 过滤 |
+| `export data` | 导出数据文件（JSON/XML/CSV/二进制） | 支持 --group/--node 过滤 |
 | `export code` | 导出代码文件（Java/Go/Lua/...） | 全项目，选语言 |
 | `export all` | 全量导出（data + code） | CI 一把梭 |
 
@@ -833,12 +833,17 @@ tablet-cli schema convert-group --group hero --storage tbl --drop-private-sheets
 
 #### `export data`
 
-导出数据文件（JSON/XML/二进制），支持按组/节点过滤。
+导出数据文件（JSON/XML/CSV/二进制），支持按组/节点过滤。
 
 | 参数 | 说明 | 默认 |
 |------|------|------|
 | `--json` | 导出 JSON 数据 | — |
 | `--xml` | 导出 XML 数据 | — |
+| `--csv` | 导出 CSV 数据（每个节点一个 `<Node>.csv`） | — |
+| `--csv-side` | CSV 列过滤：client / server / all | all |
+| `--csv-types` | CSV 表头后插入一行类型声明 | — |
+| `--csv-enums` | CSV 额外导出 enum（默认只导 table + constant） | — |
+| `--csv-meta` | CSV 附带 `_meta.csv`（file,kind） | — |
 | `--bin` | 导出二进制整包 `bin/config.bytes`（C#/Unity，@20） | — |
 | `--bin-split` | 导出二进制多文件 `bin/parts/<Node>.bytes` | — |
 | `--bin-side` | BIN 列范围：client（默认）/ server / all | client |
@@ -846,7 +851,7 @@ tablet-cli schema convert-group --group hero --storage tbl --drop-private-sheets
 | `--node <n>` | 仅导出指定节点（依赖 --group） | 全部 |
 | `-o, --output <path>` | 覆盖数据输出目录 | config 中的 data_output |
 
-不指定任何格式时默认导出 JSON。`--bin` 与 `--bin-split` 可以同时使用，互不覆盖。BIN 默认只导出客户端列（`cs+c`）；服务端用 `--bin-side server`，或 `--bin-side all` 导全部。
+不指定任何格式时默认导出 JSON + XML。`--bin` 与 `--bin-split` 可以同时使用，互不覆盖。BIN 默认只导出客户端列（`cs+c`）；服务端用 `--bin-side server`，或 `--bin-side all` 导全部。
 
 ```bash
 # 全项目 JSON 数据
@@ -864,6 +869,22 @@ tablet-cli --project slg-test export data --bin --bin-split
 # XML 数据 + 自定义输出目录
 tablet-cli --project slg-test export data --xml --group item -o ./tmp/data/
 
+# CSV（通用格式，默认全端；可选列过滤 + 类型行 + enum）
+tablet-cli --project slg-test export data --csv
+tablet-cli --project slg-test export data --csv --csv-side client --csv-types
+tablet-cli --project slg-test export data --csv --csv-enums
+```
+
+CSV 目录固定带 `_sep.csv`（`key,value`，本批实际用到的分隔符）；加 `--csv-meta` 时再附带 `_meta.csv`：
+
+- `_meta.csv`：`file,kind`（`table` / `constant` / `enum` / `struct`）。客户端把类型里的 `@X` 换成 `X.csv` 查 kind，即可区分枚举 / 表引用 / Struct；enum 值需要 `--csv-enums` 才有对应文件，Struct 字段定义仍需从 `.tblschema` 或生成代码取。
+
+```bash
+# 客户端模式：只导出 cs+c 列，并带类型行与节点类型表
+tablet-cli --project slg-test export data --csv --csv-side client --csv-types --csv-meta
+```
+
+```bash
 # JSON + XML 全部（不指定格式 = 全部）
 tablet-cli --project slg-test export data
 ```

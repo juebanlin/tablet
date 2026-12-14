@@ -217,7 +217,10 @@ fn run(cli: Cli) -> Result<i32> {
                     // `export all || exit 1` 这种写法在 CI 里全靠它。
                     Ok(if summary.has_error() { 1 } else { 0 })
                 }
-                ExportAction::Data { json, xml, bin, bin_split, bin_side, bin_level, group, node, output } => {
+                ExportAction::Data {
+                    json, xml, csv, csv_side, csv_types, csv_enums, csv_meta,
+                    bin, bin_split, bin_side, bin_level, group, node, output,
+                } => {
                     // 过滤目标不存在 = 用错命令，不是"没数据"。否则脚本会把
                     // "组名写错"当成"这个组导出成功且为空"。
                     crate::actions::validate::ensure_filter_targets(
@@ -230,10 +233,17 @@ fn run(cli: Cli) -> Result<i32> {
                         .ok_or_else(|| anyhow::anyhow!("--bin-side 只接受 client / server / all，收到 {:?}", bin_side))?;
                     let bin_level = tablet_core::export::BinLevel::parse(bin_level)
                         .ok_or_else(|| anyhow::anyhow!("--bin-level 只接受 compact / fast，收到 {:?}", bin_level))?;
+                    let csv_side = tablet_core::export::BinSide::parse(csv_side)
+                        .ok_or_else(|| anyhow::anyhow!("--csv-side 只接受 client / server / all，收到 {:?}", csv_side))?;
                     let summary = crate::actions::export::run_export_data(
                         &mut engine,
                         *json,
                         *xml,
+                        *csv,
+                        csv_side,
+                        *csv_types,
+                        *csv_enums,
+                        *csv_meta,
                         *bin,
                         *bin_split,
                         bin_side,

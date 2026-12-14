@@ -133,6 +133,11 @@ pub fn run_export_data(
     engine: &mut ProjectEngine,
     json: bool,
     xml: bool,
+    csv: bool,
+    csv_side: tablet_core::export::BinSide,
+    csv_types: bool,
+    csv_enums: bool,
+    csv_meta: bool,
     bin: bool,
     bin_split: bool,
     bin_side: tablet_core::export::BinSide,
@@ -140,16 +145,17 @@ pub fn run_export_data(
     group: Option<&str>,
     node: Option<&str>,
 ) -> ExportSummary {
-    use tablet_core::export::DataFilter;
+    use tablet_core::export::{CsvOptions, DataFilter};
     let filter = DataFilter {
         group: group.map(|s| s.to_string()),
         node: node.map(|s| s.to_string()),
         bin_side,
         bin_level,
     };
-    let bin_any = bin || bin_split;
-    let do_json = json || (!json && !xml && !bin_any);
-    let do_xml = xml || (!json && !xml && !bin_any);
+    let any_selected = json || xml || csv || bin || bin_split;
+    let do_json = json || !any_selected;
+    let do_xml = xml || !any_selected;
+    let do_csv = csv;
     let do_bin_bundle = bin;
     let do_bin_parts = bin_split;
     let mut summary = ExportSummary::default();
@@ -159,6 +165,15 @@ pub fn run_export_data(
     }
     if do_xml {
         summary.per_format.push(("XML", outcome(engine.export_xml_filtered(&filter))));
+    }
+    if do_csv {
+        let opts = CsvOptions {
+            side: csv_side,
+            include_types: csv_types,
+            include_enums: csv_enums,
+            include_meta: csv_meta,
+        };
+        summary.per_format.push(("CSV", outcome(engine.export_csv_filtered(&filter, opts))));
     }
     if do_bin_bundle {
         summary.per_format.push(("BIN", outcome(engine.export_bin_filtered(&filter, true))));

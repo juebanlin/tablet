@@ -1,4 +1,5 @@
 mod json;
+mod csv;
 mod bin;
 mod java;
 mod xml;
@@ -11,6 +12,7 @@ mod csharp;
 pub(crate) mod sep_meta;
 
 pub use json::export_all_json;
+pub use csv::{export_csv_filtered, CsvOptions};
 pub use bin::{export_all_bin, export_all_bin_parts, encode_table, schema_hash_table, tag_of, BinLevel, BinSide, MAGIC as BIN_MAGIC, VERSION as BIN_VERSION};
 pub use json::export_json_filtered;
 pub use java::export_all_java;

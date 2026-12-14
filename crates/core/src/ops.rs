@@ -6186,6 +6186,16 @@ impl ProjectEngine {
         Ok(result)
     }
 
+    pub fn export_csv_filtered(
+        &mut self,
+        filter: &crate::export::DataFilter,
+        opts: crate::export::CsvOptions,
+    ) -> anyhow::Result<crate::export::ExportResult> {
+        let result = crate::export::export_csv_filtered(self.project(), filter, opts)?;
+        self.log_export("CSV", &result);
+        Ok(result)
+    }
+
     pub fn export_xml(&mut self) -> anyhow::Result<crate::export::ExportResult> {
         let result = crate::export::export_all_xml(self.project())?;
         self.log_export("XML", &result);
