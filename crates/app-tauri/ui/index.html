@@ -726,11 +726,66 @@
   </div>
 
   <div class="modal" id="about-dialog" hidden>
-    <div class="modal-box">
+    <div class="modal-box about-box">
       <div class="modal-title">关于 tablet</div>
-      <div class="about-rows" id="about-rows"></div>
+      <div class="about-tabs">
+        <button class="tab active" data-about-tab="main">版本与更新</button>
+        <button class="tab" data-about-tab="downloads">当前版本下载</button>
+      </div>
+
+      <div class="about-pane" data-about-pane="main">
+        <div class="about-rows" id="about-rows"></div>
+
+        <div class="about-section">
+          <div class="about-section-head">
+            <label class="check"><input type="checkbox" id="about-pre" /> 包含预发布版本</label>
+            <span class="about-status" id="about-status">尚未检查更新</span>
+          </div>
+          <button class="btn" id="about-check">检查更新</button>
+
+          <div class="about-update-box" id="about-update-box" hidden>
+            <div class="about-update-head" id="about-update-head"></div>
+            <pre class="about-notes" id="about-notes"></pre>
+            <label class="check about-warn" id="about-warn-row" hidden>
+              <input type="checkbox" id="about-allow-unverified" />
+              该版本未提供 SHA256SUMS，我了解风险并继续
+            </label>
+            <div class="update-progress" id="about-progress" hidden>
+              <div class="update-progress-bar" id="about-progress-bar"></div>
+              <span class="update-progress-text" id="about-progress-text"></span>
+            </div>
+            <div class="about-inline-actions">
+              <button class="btn primary" id="about-install" hidden>下载并更新</button>
+              <button class="btn primary" id="about-restart" hidden>立即重启</button>
+            </div>
+          </div>
+          <div class="modal-message error" id="about-error" hidden></div>
+        </div>
+      </div>
+
+      <div class="about-pane" data-about-pane="downloads" hidden>
+        <div class="about-section-head about-dl-head">
+          <div>
+            <div class="about-dl-title" id="about-dl-title">当前版本配套资源</div>
+            <div class="about-status" id="about-dl-status">打开本页时加载</div>
+          </div>
+          <button class="btn" id="about-dl-refresh">重新加载</button>
+        </div>
+        <div class="about-skill">
+          <button class="btn" id="about-skill">同步 Skill 文档</button>
+          <span class="about-status" id="about-skill-status">按当前版本 tag 拉取 skills/tablet</span>
+        </div>
+        <div class="about-dl-list" id="about-dl-list"></div>
+        <div class="update-progress" id="about-dl-progress" hidden>
+          <div class="update-progress-bar" id="about-dl-progress-bar"></div>
+          <span class="update-progress-text" id="about-dl-progress-text"></span>
+        </div>
+        <div class="modal-message error" id="about-dl-error" hidden></div>
+      </div>
+
       <div class="modal-actions">
-        <button class="btn" id="about-update">检查更新</button>
+        <button class="btn" id="about-release-page">打开发布页</button>
+        <span class="spacer"></span>
         <button class="btn primary" id="about-close">关闭</button>
       </div>
     </div>

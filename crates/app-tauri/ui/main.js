@@ -6620,14 +6620,102 @@ function initIssues() {
   $("issue-refresh").addEventListener("click", () => runOp("validate_workspace", {}));
 }
 
-// ── 关于 ────────────────────────────────────────────────────
-function openAbout() {
-  const s = state.snapshot;
+// ── 关于 / 更新 / 当前版本下载 ─────────────────────────────
+// 「版本与更新」只处理当前 GUI；「当前版本下载」取正在运行的版本 tag，
+// 下载配套 CLI / 其他平台资产 / Skill 文档，只保存不安装。
+const aboutState = {
+  info: null,
+  check: null,
+  pending: null,
+  listing: null,
+  busy: false,
+};
+
+function aboutStatus(id, text, error = false) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle("error", !!error);
+}
+
+function aboutFmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return "-";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+function aboutSetProgress(which, payload) {
+  const prefix = which === "dl" ? "about-dl-progress" : "about-progress";
+  const box = $(prefix);
+  const bar = $(`${prefix}-bar`);
+  const text = $(`${prefix}-text`);
+  if (!box || !bar || !text) return;
+  box.hidden = false;
+  const downloaded = Number(payload?.downloaded || 0);
+  const total = Number(payload?.total || 0);
+  const pct = total > 0 ? Math.min(100, (downloaded / total) * 100) : 0;
+  bar.style.width = `${pct}%`;
+  if (payload?.phase === "skill") {
+    const index = payload.index || 0;
+    const count = payload.count || 0;
+    text.textContent = `同步 Skill ${index}/${count}：${payload.file || ""}`;
+  } else {
+    text.textContent = total > 0
+      ? `${aboutFmtBytes(downloaded)} / ${aboutFmtBytes(total)}`
+      : aboutFmtBytes(downloaded);
+  }
+}
+
+function aboutReset() {
+  aboutState.check = null;
+  aboutState.pending = null;
+  aboutState.listing = null;
+  aboutState.busy = false;
+  $("about-update-box").hidden = true;
+  $("about-notes").textContent = "";
+  $("about-warn-row").hidden = true;
+  $("about-allow-unverified").checked = false;
+  $("about-progress").hidden = true;
+  $("about-progress-bar").style.width = "0";
+  $("about-progress-text").textContent = "";
+  $("about-error").hidden = true;
+  $("about-install").hidden = true;
+  $("about-install").disabled = false;
+  $("about-restart").hidden = true;
+  $("about-restart").disabled = false;
+  $("about-skill").disabled = false;
+  $("about-dl-refresh").disabled = false;
+  $("about-status").textContent = "尚未检查更新";
+  $("about-status").classList.remove("error");
+  $("about-skill-status").textContent = "按当前版本 tag 拉取 skills/tablet";
+  $("about-skill-status").classList.remove("error");
+  $("about-dl-list").innerHTML = "";
+  $("about-dl-progress").hidden = true;
+  $("about-dl-progress-bar").style.width = "0";
+  $("about-dl-progress-text").textContent = "";
+  $("about-dl-error").hidden = true;
+  $("about-dl-title").textContent = "当前版本配套资源";
+  aboutStatus("about-dl-status", "打开本页时加载");
+}
+
+function renderAboutInfo(info) {
+  const channel = info.channel === "prerelease" ? "预发布" : "正式版";
+  const profile = info.profile === "release" ? "正式构建" : "开发构建";
   const rows = [
-    ["版本", `tablet v${s?.version || "?"}`],
-    ["目标平台", s?.target || "-"],
-    ["工作区", s?.workdir || "-"],
-    ["版本库", s?.vcs || "无版本库"],
+    ["版本", `tablet v${info.version}（${channel}）`],
+    ["构建", `${profile} · ${info.build_time}`],
+    ["平台", `${info.os} ${info.arch} · ${info.target}`],
+    ["发布形态", `${info.release_form_label}（${info.release_form}）`],
+    ["可执行文件", info.exe_path || "-"],
+    ["工作区", info.workdir || "-"],
+    ["自动更新", info.update_supported ? "支持" : (info.unsupported_reason || "不支持")],
+    ["版本库", state.snapshot?.vcs || "无版本库"],
   ];
   $("about-rows").innerHTML = rows
     .map(
@@ -6635,17 +6723,294 @@ function openAbout() {
         `<div class="row"><span class="k">${k}</span><span class="v">${escapeHtml(v)}</span></div>`,
     )
     .join("");
+}
+
+async function openAbout() {
   $("about-dialog").hidden = false;
+  switchAboutTab("main");
+  aboutReset();
+  try {
+    const info = await invoke("app_info");
+    aboutState.info = info;
+    renderAboutInfo(info);
+  } catch (e) {
+    addLocalLog(2, String(e));
+    aboutStatus("about-status", String(e), true);
+    renderAboutInfo({
+      version: state.snapshot?.version || "?",
+      channel: "stable",
+      profile: "release",
+      build_time: "-",
+      os: "-",
+      arch: "-",
+      target: state.snapshot?.target || "-",
+      release_form: "-",
+      release_form_label: "-",
+      exe_path: "-",
+      workdir: state.snapshot?.workdir || "-",
+      update_supported: false,
+      unsupported_reason: String(e),
+    });
+  }
+}
+
+function switchAboutTab(tab) {
+  aboutState.activeTab = tab;
+  document.querySelectorAll("#about-dialog [data-about-tab]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.aboutTab === tab);
+  });
+  document.querySelectorAll("#about-dialog [data-about-pane]").forEach((el) => {
+    el.hidden = el.dataset.aboutPane !== tab;
+  });
+  if (tab === "downloads" && !aboutState.listing) loadCurrentAssets();
+}
+
+const ABOUT_KIND_LABEL = {
+  gui: "GUI",
+  cli: "CLI",
+  deb: "deb",
+  dmg: "dmg",
+  app: "app",
+  legacy: "legacy",
+  checksums: "校验",
+  other: "其他",
+};
+
+const ABOUT_PLATFORM_LABEL = {
+  windows: "Windows",
+  linux: "Linux",
+  macos: "macOS",
+  any: "通用",
+};
+
+function renderAssetList(listing) {
+  const groups = { windows: [], linux: [], macos: [], any: [] };
+  for (const asset of listing.assets || []) {
+    (groups[asset.platform] || groups.any).push(asset);
+  }
+  const parts = [];
+  for (const platform of ["windows", "linux", "macos", "any"]) {
+    const assets = groups[platform];
+    if (!assets || !assets.length) continue;
+    parts.push(`<div class="about-dl-group"><div class="about-dl-group-title">${ABOUT_PLATFORM_LABEL[platform]}</div>`);
+    for (const asset of assets) {
+      const badges = [`<span class="about-badge">${ABOUT_KIND_LABEL[asset.kind] || asset.kind}</span>`];
+      if (asset.arch) badges.push(`<span class="about-badge">${escapeHtml(asset.arch)}</span>`);
+      if (asset.is_current_gui) badges.push(`<span class="about-badge current">当前程序</span>`);
+      parts.push(
+        `<div class="about-dl-row">` +
+          `<div class="about-dl-main">` +
+            `<span class="about-dl-name">${escapeHtml(asset.name)} ${badges.join("")}</span>` +
+            `<span class="about-dl-meta">${aboutFmtBytes(asset.size)}</span>` +
+          `</div>` +
+          `<button class="btn" data-about-download="${escapeHtml(asset.name)}">下载到…</button>` +
+        `</div>`,
+      );
+    }
+    parts.push("</div>");
+  }
+  $("about-dl-list").innerHTML = parts.join("");
+}
+
+async function loadCurrentAssets() {
+  aboutStatus("about-dl-status", "加载中…");
+  $("about-dl-error").hidden = true;
+  $("about-dl-refresh").disabled = true;
+  try {
+    const listing = await invoke("list_current_assets");
+    aboutState.listing = listing;
+    $("about-dl-title").textContent = `当前版本 ${listing.tag} 配套资源`;
+    aboutStatus(
+      "about-dl-status",
+      listing.checksums_available ? "含 SHA256SUMS，下载后自动校验" : "该版本未提供 SHA256SUMS",
+    );
+    renderAssetList(listing);
+  } catch (e) {
+    aboutState.listing = null;
+    aboutStatus("about-dl-status", String(e), true);
+    $("about-dl-error").hidden = false;
+    $("about-dl-error").textContent = String(e);
+  } finally {
+    $("about-dl-refresh").disabled = false;
+  }
+}
+
+async function downloadCurrentAsset(btn, name) {
+  const dir = await invoke("pick_folder", { title: "选择下载目录" });
+  if (!dir) return;
+  btn.disabled = true;
+  aboutStatus("about-dl-status", `下载 ${name} …`);
+  $("about-dl-error").hidden = true;
+  $("about-dl-progress").hidden = false;
+  $("about-dl-progress-bar").style.width = "0";
+  $("about-dl-progress-text").textContent = "准备下载…";
+  try {
+    const result = await invoke("download_release_asset", { name, dir });
+    aboutStatus(
+      "about-dl-status",
+      `已保存 ${result.name}（${aboutFmtBytes(result.size)}）→ ${result.path}` +
+        (result.verified ? " · SHA-256 校验通过" : " · 未提供校验文件"),
+    );
+    addLocalLog(0, `[下载] ${result.path}`);
+  } catch (e) {
+    aboutStatus("about-dl-status", String(e), true);
+    $("about-dl-error").hidden = false;
+    $("about-dl-error").textContent = String(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function checkForUpdate() {
+  if (aboutState.busy) return;
+  aboutState.busy = true;
+  $("about-check").disabled = true;
+  $("about-error").hidden = true;
+  $("about-update-box").hidden = true;
+  $("about-progress").hidden = true;
+  aboutStatus("about-status", "检查中…");
+  try {
+    const check = await invoke("check_update", { includePrerelease: $("about-pre").checked });
+    aboutState.check = check;
+    if (!check.newer) {
+      aboutStatus("about-status", `已是最新版本（v${check.current}）`);
+      return;
+    }
+    $("about-update-box").hidden = false;
+    const pre = check.prerelease ? "（预发布）" : "";
+    $("about-update-head").textContent =
+      `发现 v${check.latest}${pre} · 发布 ${check.published_at || "-"}` +
+      (check.asset ? ` · ${check.asset.name}（${aboutFmtBytes(check.asset.size)}）` : "");
+    $("about-notes").textContent = check.notes || "（该版本没有更新说明）";
+    $("about-warn-row").hidden = !!check.checksum_available || !check.update_supported;
+    $("about-allow-unverified").checked = false;
+    $("about-restart").hidden = true;
+    const installable = check.update_supported && !!check.asset;
+    $("about-install").hidden = !installable;
+    $("about-install").textContent = check.asset ? `下载并更新到 v${check.latest}` : "下载并更新";
+    $("about-install").disabled = !installable;
+    if (!check.update_supported) {
+      aboutStatus("about-status", check.unsupported_reason || "当前构建不支持自动更新", true);
+    } else if (!check.asset) {
+      aboutStatus("about-status", "未找到当前平台的 GUI 资产，请打开发布页手动下载", true);
+    } else if (!check.checksum_available) {
+      aboutStatus("about-status", "该版本未提供 SHA256SUMS，请确认风险后继续", true);
+      $("about-install").disabled = true;
+    } else {
+      aboutStatus("about-status", "有可用更新");
+    }
+  } catch (e) {
+    aboutStatus("about-status", String(e), true);
+    $("about-error").hidden = false;
+    $("about-error").textContent = String(e);
+  } finally {
+    aboutState.busy = false;
+    $("about-check").disabled = false;
+  }
+}
+
+async function downloadUpdate() {
+  const check = aboutState.check;
+  if (!check || aboutState.busy) return;
+  if (!check.checksum_available && !$("about-allow-unverified").checked) return;
+  aboutState.busy = true;
+  $("about-install").disabled = true;
+  $("about-error").hidden = true;
+  $("about-progress").hidden = false;
+  $("about-progress-bar").style.width = "0";
+  $("about-progress-text").textContent = "准备下载…";
+  aboutStatus("about-status", "下载中…");
+  try {
+    const pending = await invoke("download_update", {
+      allowUnverified: !check.checksum_available,
+    });
+    aboutState.pending = pending;
+    $("about-install").hidden = true;
+    $("about-restart").hidden = false;
+    $("about-progress-bar").style.width = "100%";
+    $("about-progress-text").textContent = "下载完成";
+    aboutStatus("about-status", `v${pending.version} 已下载，重启后生效`);
+  } catch (e) {
+    aboutStatus("about-status", String(e), true);
+    $("about-error").hidden = false;
+    $("about-error").textContent = String(e);
+    $("about-install").disabled = false;
+  } finally {
+    aboutState.busy = false;
+  }
+}
+
+async function restartAfterUpdate() {
+  if (aboutState.busy) return;
+  aboutState.busy = true;
+  $("about-restart").disabled = true;
+  aboutStatus("about-status", "正在保存并重启…");
+  try {
+    await invoke("apply_update_and_restart");
+  } catch (e) {
+    aboutState.busy = false;
+    $("about-restart").disabled = false;
+    aboutStatus("about-status", String(e), true);
+    $("about-error").hidden = false;
+    $("about-error").textContent = String(e);
+  }
+}
+
+async function syncSkillDocs() {
+  const dir = await invoke("pick_folder", {
+    title: "选择 tablet skill 安装目录（写入 SKILL.md 与 references/）",
+  });
+  if (!dir) return;
+  aboutStatus("about-skill-status", "同步中…");
+  $("about-skill").disabled = true;
+  $("about-dl-progress").hidden = false;
+  $("about-dl-progress-bar").style.width = "0";
+  $("about-dl-progress-text").textContent = "准备同步…";
+  try {
+    const result = await invoke("sync_skills", { dir });
+    aboutStatus(
+      "about-skill-status",
+      `已同步 ${result.tag} 的 ${result.files.length} 个文件 → ${result.dir}`,
+    );
+    addLocalLog(0, `[Skill] ${result.tag} → ${result.dir}`);
+  } catch (e) {
+    aboutStatus("about-skill-status", String(e), true);
+  } finally {
+    $("about-skill").disabled = false;
+  }
 }
 
 function initAbout() {
   $("btn-about").addEventListener("click", openAbout);
   $("about-close").addEventListener("click", () => ($("about-dialog").hidden = true));
-  $("about-update").addEventListener("click", () =>
+  document.querySelectorAll("#about-dialog [data-about-tab]").forEach((el) => {
+    el.addEventListener("click", () => switchAboutTab(el.dataset.aboutTab));
+  });
+  $("about-check").addEventListener("click", checkForUpdate);
+  $("about-install").addEventListener("click", downloadUpdate);
+  $("about-restart").addEventListener("click", restartAfterUpdate);
+  $("about-skill").addEventListener("click", syncSkillDocs);
+  $("about-dl-refresh").addEventListener("click", loadCurrentAssets);
+  $("about-allow-unverified").addEventListener("change", (e) => {
+    if (aboutState.check?.newer && aboutState.check.update_supported) {
+      $("about-install").disabled = !e.target.checked;
+    }
+  });
+  $("about-dl-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-about-download]");
+    if (btn) downloadCurrentAsset(btn, btn.dataset.aboutDownload);
+  });
+  $("about-release-page").addEventListener("click", () =>
     invoke("open_url", { url: "https://github.com/juebanlin/tablet/releases" }).catch((e) =>
       addLocalLog(2, String(e)),
     ),
   );
+  window.__TAURI__?.event
+    ?.listen("tablet://update-progress", (e) => {
+      const payload = e.payload || {};
+      aboutSetProgress(payload.phase === "update" ? "about" : "dl", payload);
+    })
+    .catch(() => {});
 }
 
 // ── 启动 ────────────────────────────────────────────────────

@@ -118,6 +118,17 @@ jobs:
           chmod +x dist/release/tablet-* 2>/dev/null || true
           ls -lh dist/release/
 
+      - name: generate SHA256SUMS
+        # GUI「检查更新」会优先下载它校验资产；旧 release 没有该文件时客户端会提示风险。
+        run: |
+          set -euo pipefail
+          cd dist/release
+          find . -maxdepth 1 -type f -printf '%f\n' | sort | while read -r f; do
+            sha256sum "$f"
+          done > /tmp/SHA256SUMS
+          mv /tmp/SHA256SUMS .
+          cat SHA256SUMS
+
       - name: build release notes
         # 上半: 自上一个 tag 起的 commit 列表 (无前序 tag 时退化为最近 50 条)
         # 下半: 各产物的固定说明表格
@@ -153,6 +164,7 @@ jobs:
             echo "| [tablet-cli-${ver}-macos10.15-universal](${dl}/tablet-cli-${ver}-macos10.15-universal) | macOS 10.15+ | CLI | 无 | 同上 |"
             echo "| [Tablet-${ver}.app.zip](${dl}/Tablet-${ver}.app.zip) | macOS 10.15+ | GUI 便携包 | 系统 WKWebView | 解压直接运行 |"
             echo "| [Tablet-${ver}.dmg](${dl}/Tablet-${ver}.dmg) | macOS 10.15+ | GUI 安装包 | 系统 WKWebView | 拖入 Applications |"
+            echo "| [SHA256SUMS](${dl}/SHA256SUMS) | 全部资产 | 校验文件 | — | 下载后可用 \`sha256sum -c\` 校验 |"
           } > release-notes.md
           cat release-notes.md
 

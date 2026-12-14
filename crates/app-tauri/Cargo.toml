@@ -26,6 +26,11 @@ anyhow = "1"
 base64 = "0.22"
 # 原生文件/目录选择（GUI 的「浏览…」）。
 rfd = "0.17"
+# 「关于 → 检查更新」：同步阻塞客户端放到 spawn_blocking 里跑；TLS 走系统实现
+# （Windows schannel / macOS Security / Linux OpenSSL，CI 已装 libssl-dev）。
+reqwest = { version = "0.13", features = ["blocking", "json"] }
+sha2 = "0.10"
+semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

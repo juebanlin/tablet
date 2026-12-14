@@ -8,29 +8,41 @@
 
 mod backend;
 mod shell;
+mod updater;
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::{Emitter, Manager};
 
 use backend::{
-    Backend, CreateProjectRequest, ExcelExportSelection, ExcelImportRequest, ExcelMapRequest,
-    ExcelPreview, ExcelSheetInspect, ExportFormatsUi,
-    CellIssue, EditResult, ExportReport, ExportUi, GlobalSettingsUi, PasteGroupPreviewUi,
-    PasteGroupRowUi,
-    ProjectSettings, RefPickerData, RuleItem, RulesPayload,
-    SchemaImportPreview, SchemaOutlineGroup, SchemaPreview, SepInput, Snapshot, StructFieldUi,
-    StructInfoUi, TemplateItem,
-    TypePairCheck, TypePickerInfo, TypePreview, UniverApplyResult, UniverGroupPayload, UniverOpenRequest,
-    ValidateUi,
+    Backend, CellIssue, CreateProjectRequest, EditResult, ExcelExportSelection, ExcelImportRequest,
+    ExcelMapRequest, ExcelPreview, ExcelSheetInspect, ExportFormatsUi, ExportReport, ExportUi,
+    GlobalSettingsUi, PasteGroupPreviewUi, PasteGroupRowUi, ProjectSettings, RefPickerData,
+    RuleItem, RulesPayload, SchemaImportPreview, SchemaOutlineGroup, SchemaPreview, SepInput,
+    Snapshot, StructFieldUi, StructInfoUi, TemplateItem, TypePairCheck, TypePickerInfo,
+    TypePreview, UniverApplyResult, UniverGroupPayload, UniverOpenRequest, ValidateUi,
 };
 
 struct AppState {
     backend: Mutex<Backend>,
+    updater: Mutex<updater::UpdaterState>,
 }
 
 fn lock(state: &AppState) -> Result<std::sync::MutexGuard<'_, Backend>, String> {
-    state.backend.lock().map_err(|e| format!("状态锁已损坏: {e}"))
+    state
+        .backend
+        .lock()
+        .map_err(|e| format!("状态锁已损坏: {e}"))
+}
+
+fn lock_updater(
+    state: &AppState,
+) -> Result<std::sync::MutexGuard<'_, updater::UpdaterState>, String> {
+    state
+        .updater
+        .lock()
+        .map_err(|e| format!("更新状态锁已损坏: {e}"))
 }
 
 #[tauri::command]
@@ -574,14 +586,17 @@ fn validate_name(
     old_name: Option<String>,
 ) -> Result<Option<String>, String> {
     let b = lock(&state)?;
-    Ok(b.validate_name(&project, group.as_deref(), &kind, &name, old_name.as_deref()))
+    Ok(b.validate_name(
+        &project,
+        group.as_deref(),
+        &kind,
+        &name,
+        old_name.as_deref(),
+    ))
 }
 
 #[tauri::command]
-fn set_show_meta_id(
-    state: tauri::State<'_, AppState>,
-    on: bool,
-) -> Result<Snapshot, String> {
+fn set_show_meta_id(state: tauri::State<'_, AppState>, on: bool) -> Result<Snapshot, String> {
     let mut b = lock(&state)?;
     b.set_show_meta_id(on)?;
     Ok(b.snapshot())
@@ -633,9 +648,7 @@ fn schema_export(
 }
 
 #[tauri::command]
-fn schema_outline(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<SchemaOutlineGroup>, String> {
+fn schema_outline(state: tauri::State<'_, AppState>) -> Result<Vec<SchemaOutlineGroup>, String> {
     lock(&state)?.schema_outline()
 }
 
@@ -698,7 +711,9 @@ fn excel_preview(
     type_row: Option<u32>,
     export_row: Option<u32>,
 ) -> Result<ExcelPreview, String> {
-    lock(&state)?.excel_preview(path, sheet, header_row, data_start, desc_row, type_row, export_row)
+    lock(&state)?.excel_preview(
+        path, sheet, header_row, data_start, desc_row, type_row, export_row,
+    )
 }
 
 #[tauri::command]
@@ -785,8 +800,9 @@ fn type_preview(
     paradigm: usize,
     params: Vec<String>,
 ) -> TypePreview {
-    lock(&state).map(|b| b.type_preview(paradigm, params)).unwrap_or_else(|e| {
-        TypePreview {
+    lock(&state)
+        .map(|b| b.type_preview(paradigm, params))
+        .unwrap_or_else(|e| TypePreview {
             valid: false,
             type_string: String::new(),
             example: String::new(),
@@ -794,8 +810,7 @@ fn type_preview(
             go: String::new(),
             lua: String::new(),
             error: Some(e),
-        }
-    })
+        })
 }
 
 #[tauri::command]
@@ -804,10 +819,12 @@ fn type_pair_check(
     client: String,
     server: String,
 ) -> TypePairCheck {
-    lock(&state).map(|b| b.type_pair_check(client, server)).unwrap_or_else(|e| TypePairCheck {
-        compatible: false,
-        message: e,
-    })
+    lock(&state)
+        .map(|b| b.type_pair_check(client, server))
+        .unwrap_or_else(|e| TypePairCheck {
+            compatible: false,
+            message: e,
+        })
 }
 
 // ── 原生文件对话框 ──────────────────────────────────────────
@@ -995,10 +1012,7 @@ fn import_xlsx_group(
 }
 
 #[tauri::command]
-fn open_project_dir(
-    state: tauri::State<'_, AppState>,
-    project: String,
-) -> Result<(), String> {
+fn open_project_dir(state: tauri::State<'_, AppState>, project: String) -> Result<(), String> {
     lock(&state)?.open_project_dir(&project)
 }
 
@@ -1146,6 +1160,144 @@ fn paste_group_named(
     Ok(b.snapshot())
 }
 
+// ── 版本信息 / 更新 / 下载 / Skill ─────────────────────────
+#[tauri::command]
+fn app_info(state: tauri::State<'_, AppState>) -> Result<updater::AppInfo, String> {
+    let workdir = lock(&state)?.workdir.clone();
+    Ok(updater::app_info(&workdir))
+}
+
+#[tauri::command]
+async fn check_update(
+    app: tauri::AppHandle,
+    include_prerelease: bool,
+) -> Result<updater::UpdateCheck, String> {
+    let candidate =
+        tauri::async_runtime::spawn_blocking(move || updater::check_update(include_prerelease))
+            .await
+            .map_err(|e| format!("检查更新任务失败: {e}"))??;
+    {
+        let state = app.state::<AppState>();
+        lock_updater(&state)?.candidate = Some(candidate.clone());
+    }
+    Ok(candidate.check)
+}
+
+#[tauri::command]
+async fn list_current_assets(app: tauri::AppHandle) -> Result<updater::ReleaseAssets, String> {
+    let (release, ui) = tauri::async_runtime::spawn_blocking(updater::list_current_assets)
+        .await
+        .map_err(|e| format!("加载当前版本资产失败: {e}"))??;
+    {
+        let state = app.state::<AppState>();
+        lock_updater(&state)?.current_release = Some(release);
+    }
+    Ok(ui)
+}
+
+#[tauri::command]
+async fn download_update(
+    app: tauri::AppHandle,
+    allow_unverified: bool,
+) -> Result<updater::PendingUpdateInfo, String> {
+    let (candidate, workdir) = {
+        let state = app.state::<AppState>();
+        let candidate = lock_updater(&state)?
+            .candidate
+            .clone()
+            .ok_or_else(|| "请先检查更新".to_string())?;
+        let workdir = lock(&state)?.workdir.clone();
+        (candidate, workdir)
+    };
+    let emitter = app.clone();
+    let pending = tauri::async_runtime::spawn_blocking(move || {
+        updater::stage_update(&candidate, &workdir, allow_unverified, |progress| {
+            let _ = emitter.emit_to("main", "tablet://update-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("下载更新任务失败: {e}"))??;
+    let info = updater::info_for_pending(&pending);
+    {
+        let state = app.state::<AppState>();
+        lock_updater(&state)?.pending = Some(pending);
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+async fn download_release_asset(
+    app: tauri::AppHandle,
+    name: String,
+    dir: String,
+) -> Result<updater::AssetDownloadResult, String> {
+    if dir.trim().is_empty() {
+        return Err("下载目录不能为空".into());
+    }
+    let release = {
+        let state = app.state::<AppState>();
+        let release = lock_updater(&state)?
+            .current_release
+            .clone()
+            .ok_or_else(|| "请先加载当前版本下载列表".to_string())?;
+        release
+    };
+    let dir = PathBuf::from(dir);
+    let emitter = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::download_release_asset(&release, &name, &dir, |progress| {
+            let _ = emitter.emit_to("main", "tablet://update-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("下载资产任务失败: {e}"))?
+}
+
+#[tauri::command]
+async fn sync_skills(
+    app: tauri::AppHandle,
+    dir: String,
+) -> Result<updater::SkillSyncResult, String> {
+    if dir.trim().is_empty() {
+        return Err("Skill 目录不能为空".into());
+    }
+    let dir = PathBuf::from(dir);
+    let emitter = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::sync_skills(None, &dir, |progress| {
+            let _ = emitter.emit_to("main", "tablet://update-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("同步 Skill 任务失败: {e}"))?
+}
+
+#[tauri::command]
+fn apply_update_and_restart(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let pending = {
+        let mut u = lock_updater(&state)?;
+        u.pending
+            .take()
+            .ok_or_else(|| "没有待安装的更新，请先下载".to_string())?
+    };
+    {
+        let mut backend = lock(&state)?;
+        if backend.engine.is_dirty_any() && !backend.save() {
+            lock_updater(&state)?.pending = Some(pending);
+            return Err("保存失败，已取消重启。请先处理校验错误或写入失败。".into());
+        }
+    }
+    if let Err(e) = updater::spawn_apply_helper(&pending, std::process::id()) {
+        lock_updater(&state)?.pending = Some(pending);
+        return Err(e);
+    }
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     shell::dispatch("tablet", run_gui);
 }
@@ -1158,6 +1310,7 @@ fn run_gui(workdir_arg: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     tauri::Builder::default()
         .manage(AppState {
             backend: Mutex::new(backend),
+            updater: Mutex::new(updater::UpdaterState::default()),
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
@@ -1240,6 +1393,13 @@ fn run_gui(workdir_arg: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             pick_save,
             pick_folder,
             set_title,
+            app_info,
+            check_update,
+            list_current_assets,
+            download_update,
+            download_release_asset,
+            sync_skills,
+            apply_update_and_restart,
             save_workspace,
             clear_logs,
             undo,

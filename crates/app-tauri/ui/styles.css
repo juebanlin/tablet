@@ -1215,6 +1215,37 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .about-rows .k { width: 80px; flex: none; color: var(--muted); }
 .about-rows .v { flex: 1; word-break: break-all; font-family: var(--font-mono); font-size: var(--fs-xs); }
 
+/* ── 关于 / 更新 / 当前版本下载 ─────────────────────────── */
+#about-dialog .about-box { width: min(820px, 96vw); max-height: 88vh; }
+.about-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 14px; flex: none; }
+.about-tabs .tab { height: 30px; }
+.about-pane { min-height: 0; overflow-y: auto; padding-right: 4px; }
+.about-section { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+#about-check { align-self: flex-start; }
+.about-section-head { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.about-status { color: var(--muted); font-size: var(--fs-sm); word-break: break-all; }
+.about-status.error { color: var(--danger); }
+.about-update-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface-2); display: flex; flex-direction: column; gap: 10px; }
+.about-update-head { font-size: var(--fs-sm); font-weight: 600; }
+.about-notes { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-2); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.about-warn { color: var(--danger); }
+.about-inline-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.update-progress { position: relative; height: 22px; display: flex; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.update-progress-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent-soft); border-right: 1px solid var(--accent); transition: width 0.15s; }
+.update-progress-text { position: relative; padding: 0 8px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.about-skill { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.about-dl-head { align-items: flex-start; }
+.about-dl-title { font-weight: 600; }
+.about-dl-group { margin-top: 12px; }
+.about-dl-group-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); margin-bottom: 6px; }
+.about-dl-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.about-dl-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.about-dl-name { font-family: var(--font-mono); font-size: var(--fs-xs); word-break: break-all; }
+.about-dl-meta { color: var(--muted); font-size: var(--fs-xs); }
+.about-dl-row .btn { flex: none; }
+.about-badge { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); font-family: var(--font); font-size: 10px; color: var(--muted); }
+.about-badge.current { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+
 /* ── 任意 Excel 映射导入 ────────────────────────────────────
  * 左侧 Sheet 概览 + 右侧单表映射（源列 → 目标字段 / 类型 / 导出 / 说明），
  * 底部源表 / 导入结果 / 检查三页签。字段校验由 core 的 field_issues 实时提供，

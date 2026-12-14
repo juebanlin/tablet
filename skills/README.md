@@ -49,3 +49,6 @@ tablet-cli -w /tmp/tbl-check --project demo validate   # 期望 exit 0
 ## 更新
 
 技能内容随 tablet 版本演进，覆盖式拷贝即可。
+
+GUI 用户可在「关于 → 当前版本下载」点「同步 Skill 文档」，按当前运行版本的 tag
+拉取 `skills/tablet/**` 到手动选择的目录；下载页同时列出该版本配套的各平台 CLI。
