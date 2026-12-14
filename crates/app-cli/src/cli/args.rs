@@ -180,7 +180,7 @@ pub struct ExportArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ExportAction {
-    /// 导出数据文件（JSON/XML/BIN），支持 group/node 粒度
+    /// 导出数据文件（JSON/XML/CSV/BIN），支持 group/node 粒度
     Data {
         /// 导出 JSON 数据
         #[arg(long)]

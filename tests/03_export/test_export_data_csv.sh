@@ -89,13 +89,14 @@ assert_file_contains "$CSV/_meta.csv" "C.csv,constant"
 assert_file_contains "$CSV/_meta.csv" "E.csv,enum"
 assert_file_contains "$CSV/_meta.csv" "S.csv,struct"
 
-# 不指定格式时仍是 JSON + XML，不产生 csv 目录
+# 不指定格式时 JSON + XML + CSV 全出（CSV 与 JSON/XML 平级）
 rm -rf "$WORK_DIR/projects/csvt/gen/server/data/csv"
 run_cli --project csvt export data
 assert_exit 0
 assert_file_exists "$WORK_DIR/projects/csvt/gen/server/data/json/T.json"
 assert_file_exists "$WORK_DIR/projects/csvt/gen/server/data/xml/T.xml"
-[ ! -d "$WORK_DIR/projects/csvt/gen/server/data/csv" ] && _pass "默认 export data 不生成 CSV" || _fail "默认 export data 不应生成 CSV"
+assert_file_exists "$WORK_DIR/projects/csvt/gen/server/data/csv/T.csv"
+assert_file_exists "$WORK_DIR/projects/csvt/gen/server/data/csv/_sep.csv"
 
 cleanup
 end_tests

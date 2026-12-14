@@ -58,7 +58,7 @@ tablet-cli -w <workdir> --project demo validate
 tablet-cli -w <workdir> --project demo export all -o artifacts/demo
 ```
 
-`export all` = 数据（JSON+XML）+ Java/Go/Lua/GDScript/TypeScript/C++/C#。
+`export all` = 数据（JSON+XML+CSV）+ Java/Go/Lua/GDScript/TypeScript/C++/C#。
 只要数据：`export data --json`（或 `--xml` / `--csv`）；只要某种代码：`export code --java`。
 CSV 是与 JSON/XML 同级的通用格式：默认全端，`--csv-side client|server|all` 可选列过滤，`--csv-types` 加类型行。
 C#/Unity 需要二进制数据时：`export data --bin`（整项目 `bin/config.bytes`）或

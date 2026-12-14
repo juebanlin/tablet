@@ -299,6 +299,9 @@ pub struct ExportFormatsUi {
     pub json: bool,
     #[serde(default)]
     pub xml: bool,
+    /// 通用 CSV（每节点一个 `<Node>.csv` + `_sep.csv`）。
+    #[serde(default)]
+    pub csv: bool,
     /// 二进制整包 `bin/config.bytes`（@20）。
     #[serde(default)]
     pub bin: bool,
@@ -1909,6 +1912,16 @@ impl Backend {
         }
         if f.xml {
             push_export(&mut lines, &mut ok, "XML", self.engine.export_xml());
+        }
+        if f.csv {
+            let filter = tablet_core::export::DataFilter::default();
+            let opts = tablet_core::export::CsvOptions::default();
+            push_export(
+                &mut lines,
+                &mut ok,
+                "CSV",
+                self.engine.export_csv_filtered(&filter, opts),
+            );
         }
         let bin_side = f
             .bin_side

@@ -4634,9 +4634,9 @@ function initExportDialog() {
   });
   // 与旧版行为一致的四个快捷预设。
   const presets = {
-    all: ["json", "xml", "bin", "java", "go", "cpp", "csharp_dotnet", "typescript_server",
+    all: ["json", "xml", "csv", "bin", "java", "go", "cpp", "csharp_dotnet", "typescript_server",
       "lua", "gdscript", "typescript_client", "csharp_unity", "csharp_godot"],
-    data: ["json", "xml", "bin"],
+    data: ["json", "xml", "csv", "bin"],
     bin: ["bin"],
     server: ["json", "xml", "java", "go", "cpp", "csharp_dotnet", "typescript_server"],
     client: ["lua", "gdscript", "typescript_client", "csharp_unity", "csharp_godot"],

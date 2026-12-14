@@ -275,6 +275,7 @@ fn run(cli: Cli) -> Result<i32> {
                         formats = ExportFormats::all();
                         formats.json = false;
                         formats.xml = false;
+                        formats.csv = false;
                     } else {
                         formats.java = *java;
                         formats.go = *go;

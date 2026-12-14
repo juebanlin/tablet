@@ -228,7 +228,7 @@ Project 列表由启动扫描 `projects/` 目录得出，**不需要**在 `table
 
 | 字段 | 说明 | 默认值 |
 |------|------|--------|
-| data_output | 后端数据文件目录（JSON/XML/BIN 共用；BIN 落在其下 `bin/`） | — |
+| data_output | 后端数据文件目录（JSON/XML/CSV/BIN 共用；CSV 落在其下 `csv/`，BIN 落在其下 `bin/`） | — |
 
 ### 4.6 [export.server.java]
 
@@ -851,7 +851,7 @@ tablet-cli schema convert-group --group hero --storage tbl --drop-private-sheets
 | `--node <n>` | 仅导出指定节点（依赖 --group） | 全部 |
 | `-o, --output <path>` | 覆盖数据输出目录 | config 中的 data_output |
 
-不指定任何格式时默认导出 JSON + XML。`--bin` 与 `--bin-split` 可以同时使用，互不覆盖。BIN 默认只导出客户端列（`cs+c`）；服务端用 `--bin-side server`，或 `--bin-side all` 导全部。
+不指定任何格式时默认导出 JSON + XML + CSV。`--bin` 与 `--bin-split` 可以同时使用，互不覆盖。BIN 默认只导出客户端列（`cs+c`）；服务端用 `--bin-side server`，或 `--bin-side all` 导全部。
 
 ```bash
 # 全项目 JSON 数据
@@ -885,7 +885,7 @@ tablet-cli --project slg-test export data --csv --csv-side client --csv-types --
 ```
 
 ```bash
-# JSON + XML 全部（不指定格式 = 全部）
+# JSON + XML + CSV 全部（不指定格式 = 全部）
 tablet-cli --project slg-test export data
 ```
 

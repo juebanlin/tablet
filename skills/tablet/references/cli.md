@@ -140,7 +140,7 @@ tablet-cli export all [-o DIR]
 
 - 默认输出根：`projects/<id>/gen/`；`-o` 改根目录。
 - **`-o` 的相对路径相对项目根 `projects/<id>/`，不是当前目录**；拿不准就写绝对路径。
-- `export data` 不给任何格式时默认 JSON + XML；`--bin` 与 `--bin-split` 可同时用，分别生成 `bin/config.bytes` 与 `bin/parts/<Node>.bytes`（详见 @20）。
+- `export data` 不给任何格式时默认 JSON + XML + CSV；`--bin` 与 `--bin-split` 可同时用，分别生成 `bin/config.bytes` 与 `bin/parts/<Node>.bytes`（详见 @20）。
 - CSV 是通用数据格式（同 JSON/XML）：默认全端、只排除「不导出」；`--csv-side client|server|all` 可选列过滤，`--csv-types` 加类型行，`--csv-enums` 额外导出 enum。每个节点一个 `<Node>.csv`，固定出 `_sep.csv`（分隔符）；`--csv-meta` 时出 `_meta.csv`（file,kind；kind=table/constant/enum/struct，`@X` 查 `X.csv` 判断目标种类）。
 - BIN 默认只含客户端列（`cs+c`）；`--bin-side server` / `--bin-side all` 切服务端 / 全部。
 - `--bin-level compact`（默认）开启分层/字典/截断码/前缀复用；`fast` 关闭分层，降低加载分配。

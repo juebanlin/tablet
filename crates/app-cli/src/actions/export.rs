@@ -4,7 +4,7 @@
 //! 注意：单种格式失败不会停下其它格式（与原 CLI 行为一致——逐项 print，
 //! 一项报错也继续下一项）。调用方按需聚合 / 提示。
 
-use tablet_core::export::ExportResult;
+use tablet_core::export::{CsvOptions, DataFilter, ExportResult};
 use tablet_core::ops::ProjectEngine;
 
 /// 选哪些格式。`all()` = 啥都没选时的默认（全跑）。
@@ -12,6 +12,7 @@ use tablet_core::ops::ProjectEngine;
 pub struct ExportFormats {
     pub json: bool,
     pub xml: bool,
+    pub csv: bool,
     pub java: bool,
     pub go: bool,
     pub cpp: bool,
@@ -27,7 +28,7 @@ pub struct ExportFormats {
 impl ExportFormats {
     pub fn all() -> Self {
         Self {
-            json: true, xml: true, java: true, go: true, cpp: true,
+            json: true, xml: true, csv: true, java: true, go: true, cpp: true,
             csharp_dotnet: true, csharp_unity: true, csharp_godot: true,
             lua: true, gdscript: true,
             typescript_client: true, typescript_server: true,
@@ -36,7 +37,7 @@ impl ExportFormats {
 
     /// 任一 flag 为真 = 用户显式指定子集；全 false = 走 all() 兜底。
     pub fn any(&self) -> bool {
-        self.json || self.xml || self.java || self.go || self.cpp
+        self.json || self.xml || self.csv || self.java || self.go || self.cpp
             || self.csharp_dotnet || self.csharp_unity || self.csharp_godot
             || self.lua || self.gdscript
             || self.typescript_client || self.typescript_server
@@ -95,6 +96,12 @@ pub fn run_export(engine: &mut ProjectEngine, formats: ExportFormats) -> ExportS
     if formats.xml {
         summary.per_format.push(("XML", outcome(engine.export_xml())));
     }
+    if formats.csv {
+        summary.per_format.push((
+            "CSV",
+            outcome(engine.export_csv_filtered(&DataFilter::default(), CsvOptions::default())),
+        ));
+    }
     if formats.java {
         summary.per_format.push(("Java", outcome(engine.export_java())));
     }
@@ -128,7 +135,7 @@ pub fn run_export(engine: &mut ProjectEngine, formats: ExportFormats) -> ExportS
     summary
 }
 
-/// 带 group/node 过滤的数据导出（仅 JSON/XML）。
+/// 带 group/node 过滤的数据导出（JSON/XML/CSV/BIN）。
 pub fn run_export_data(
     engine: &mut ProjectEngine,
     json: bool,
@@ -155,7 +162,7 @@ pub fn run_export_data(
     let any_selected = json || xml || csv || bin || bin_split;
     let do_json = json || !any_selected;
     let do_xml = xml || !any_selected;
-    let do_csv = csv;
+    let do_csv = csv || !any_selected;
     let do_bin_bundle = bin;
     let do_bin_parts = bin_split;
     let mut summary = ExportSummary::default();
