@@ -1465,7 +1465,8 @@ mod tests {
         let result = download_release_asset(&release, &name, &dir, |_| {}).unwrap();
         assert!(result.size > 0);
         assert!(Path::new(&result.path).is_file());
-        assert!(!result.verified); // v3.2.2 尚未提供 SHA256SUMS
+        // 旧 release 没有 SHA256SUMS 时允许未校验；有则必须校验通过。
+        assert_eq!(result.verified, ui.checksums_available);
         let _ = fs::remove_dir_all(&dir);
     }
 
