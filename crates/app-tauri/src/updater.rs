@@ -12,23 +12,31 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use regex::Regex;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub const REPO: &str = "juebanlin/tablet";
 pub const RELEASES_URL: &str = "https://github.com/juebanlin/tablet/releases";
 
-const API_BASE: &str = "https://api.github.com";
-const RAW_BASE: &str = "https://raw.githubusercontent.com";
+// 全部走 GitHub 的普通网页入口，不用 api.github.com：
+// - releases.atom：最新 release 的 tag / 时间 / release notes
+// - releases/expanded_assets/<tag>：资产名、大小、SHA-256
+// - releases/download/<tag>/<name>：资产本体
+// 这样和普通浏览器访问项目一样，不会撞未认证 REST API 的 60 次/小时限流。
+const GITHUB_BASE: &str = "https://github.com/juebanlin/tablet";
+const ARCHIVE_BASE: &str = "https://codeload.github.com/juebanlin/tablet/zip/refs/tags";
 const MAX_UPDATE_SIZE: u64 = 300 * 1024 * 1024;
 const MAX_SKILL_FILE: u64 = 2 * 1024 * 1024;
 const MAX_SKILL_TOTAL: u64 = 16 * 1024 * 1024;
 const MAX_CHECKSUMS_SIZE: u64 = 1024 * 1024;
+const MAX_META_SIZE: u64 = 4 * 1024 * 1024;
+const MAX_SKILL_ARCHIVE: u64 = 64 * 1024 * 1024;
 
 /// 当前构建的发布形态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +114,7 @@ pub struct UpdateCheck {
 pub struct AssetInfo {
     pub name: String,
     pub size: u64,
-    /// gui / cli / deb / dmg / app / legacy / checksums / other
+    /// gui / cli / skills / deb / dmg / app / legacy / checksums / other
     pub kind: &'static str,
     /// windows / linux / macos / any
     pub platform: &'static str,
@@ -140,7 +148,7 @@ pub struct AssetDownloadResult {
     pub name: String,
     pub path: String,
     pub size: u64,
-    /// SHA256SUMS 存在且通过校验时为 true；旧 release 没有校验文件时为 false。
+    /// 通过 SHA-256 校验时为 true（优先用 release 页面给出的 hash，其次 SHA256SUMS）。
     pub verified: bool,
 }
 
@@ -167,6 +175,8 @@ pub struct ReleaseAsset {
     pub name: String,
     pub download_url: String,
     pub size: u64,
+    /// GitHub release 页面直接给出的 sha256（旧 release 也有）；没有时再回退到 SHA256SUMS。
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -358,39 +368,6 @@ pub fn parse_sha256sums(text: &str) -> HashMap<String, String> {
     out
 }
 
-/// GitHub tree 里取 `skills/tablet/**` 的相对路径；拒绝绝对路径和 `..`。
-pub fn skill_paths_from_tree(json: &serde_json::Value) -> Result<Vec<String>, String> {
-    if json
-        .get("truncated")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        return Err("GitHub tree 结果被截断".into());
-    }
-    let entries = json
-        .get("tree")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "GitHub tree 响应缺少 tree".to_string())?;
-    let mut paths = Vec::new();
-    for entry in entries {
-        if entry.get("type").and_then(|v| v.as_str()) != Some("blob") {
-            continue;
-        }
-        let Some(path) = entry.get("path").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(rel) = path.strip_prefix("skills/tablet/") else {
-            continue;
-        };
-        if safe_rel_path(rel).is_some() {
-            paths.push(rel.to_string());
-        }
-    }
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
-}
-
 /// 相对路径安全检查：只能是普通组件，不能有 `..` / 绝对路径 / 盘符。
 pub fn safe_rel_path(rel: &str) -> Option<PathBuf> {
     let path = Path::new(rel);
@@ -416,6 +393,8 @@ pub fn safe_rel_path(rel: &str) -> Option<PathBuf> {
 fn classify_asset(name: &str) -> (&'static str, &'static str, &'static str) {
     let kind = if name == "SHA256SUMS" {
         "checksums"
+    } else if name.starts_with("tablet-skills-") {
+        "skills"
     } else if name.contains("windows-legacy") {
         "legacy"
     } else if name.starts_with("tablet-cli-") {
@@ -460,12 +439,13 @@ fn asset_sort_key(asset: &AssetInfo) -> (u8, u8, &str) {
     let kind = match asset.kind {
         "gui" => 0,
         "cli" => 1,
-        "deb" => 2,
-        "dmg" => 3,
-        "app" => 4,
-        "legacy" => 5,
-        "checksums" => 6,
-        _ => 7,
+        "skills" => 2,
+        "deb" => 3,
+        "dmg" => 4,
+        "app" => 5,
+        "legacy" => 6,
+        "checksums" => 7,
+        _ => 8,
     };
     let platform = match asset.platform {
         "windows" => 0,
@@ -506,140 +486,242 @@ fn proxy_from_env() -> Option<String> {
         })
 }
 
-fn api_get(
+fn allowed_file_host(host: &str) -> bool {
+    matches!(
+        host,
+        "github.com"
+            | "codeload.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    )
+}
+
+/// 普通网页 GET：Atom / release 页面 / expanded_assets / raw 文件都用它。
+fn http_get_text(
     client: &reqwest::blocking::Client,
-    path: &str,
-) -> Result<reqwest::blocking::Response, String> {
-    let url = format!("{API_BASE}{path}");
-    let mut req = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Ok(token) = std::env::var("GITHUB_TOKEN") {
-        if !token.trim().is_empty() {
-            req = req.bearer_auth(token);
+    url: &str,
+    max: u64,
+) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL 不合法 {url}: {e}"))?;
+    if !matches!(parsed.host_str().unwrap_or(""), "github.com") {
+        return Err(format!("拒绝非 GitHub 地址: {url}"));
+    }
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("请求失败 {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("请求失败 {url}: HTTP {}", resp.status()));
+    }
+    if let Some(host) = resp.url().host_str() {
+        if !allowed_file_host(host) {
+            return Err(format!("重定向到非 GitHub 域名: {host}"));
         }
     }
-    let resp = req.send().map_err(|e| format!("请求 GitHub 失败: {e}"))?;
-    if resp.status().is_success() {
-        return Ok(resp);
+    if resp.content_length().unwrap_or(0) > max {
+        return Err("响应超过大小上限".into());
     }
-    let status = resp.status();
-    let remaining = resp
-        .headers()
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("?")
-        .to_string();
-    let body = resp.text().unwrap_or_default();
-    let message = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| {
-            v.get("message")
-                .and_then(|m| m.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or(body);
-    if status.as_u16() == 403 && remaining == "0" {
-        Err(format!(
-            "GitHub API 已限流（403）。请稍后重试，或设置 GITHUB_TOKEN 提高额度。{message}"
-        ))
-    } else {
-        Err(format!("GitHub API {status}: {message}"))
+    let mut buf = Vec::new();
+    resp.take(max + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取响应失败: {e}"))?;
+    if buf.len() as u64 > max {
+        return Err("响应超过大小上限".into());
     }
+    String::from_utf8(buf).map_err(|e| format!("响应不是 UTF-8: {e}"))
 }
 
-fn api_json<T: for<'de> Deserialize<'de>>(
+fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let from = text.find(start)? + start.len();
+    let to = text[from..].find(end)? + from;
+    Some(&text[from..to])
+}
+
+#[derive(Clone)]
+struct AtomEntry {
+    tag: String,
+    updated: String,
+    content_html: String,
+}
+
+/// 解析 `releases.atom`。Atom 是普通网页入口，不走 REST API。
+fn parse_atom_entries(xml: &str) -> Vec<AtomEntry> {
+    let mut out = Vec::new();
+    for block in xml.split("<entry>").skip(1) {
+        let block = block.split("</entry>").next().unwrap_or(block);
+        let Some(tag) = between(block, "<title>", "</title>") else {
+            continue;
+        };
+        let updated = between(block, "<updated>", "</updated>")
+            .unwrap_or_default()
+            .to_string();
+        let content_html = between(block, "<content type=\"html\">", "</content>")
+            .unwrap_or_default()
+            .to_string();
+        out.push(AtomEntry {
+            tag: tag.trim().to_string(),
+            updated,
+            content_html,
+        });
+    }
+    out
+}
+
+fn decode_entities(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+/// 把 release notes 的 HTML 转成可读纯文本（前端用 `<pre>` 展示）。
+fn html_to_text(html: &str) -> String {
+    let decoded = decode_entities(html);
+    let breaks = Regex::new(r"(?i)<br\s*/?>|</p>|</li>|</tr>|</h[1-6]>").unwrap();
+    let tags = Regex::new(r"<[^>]*>").unwrap();
+    let text = breaks.replace_all(&decoded, "\n");
+    let text = tags.replace_all(&text, "");
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn parse_size(value: &str, unit: &str) -> u64 {
+    let n: f64 = value.parse().unwrap_or(0.0);
+    let factor = match unit {
+        "GB" => 1024.0 * 1024.0 * 1024.0,
+        "MB" => 1024.0 * 1024.0,
+        "KB" => 1024.0,
+        _ => 1.0,
+    };
+    (n * factor).round() as u64
+}
+
+/// 解析 `releases/expanded_assets/<tag>`：资产名、大小、页面直接给出的 sha256。
+fn parse_assets_html(html: &str, tag: &str) -> Result<Vec<ReleaseAsset>, String> {
+    let href = Regex::new(r#"href="/juebanlin/tablet/releases/download/[^"/]+/([^"]+)""#).unwrap();
+    let hash = Regex::new(r"sha256:([0-9a-fA-F]{64})").unwrap();
+    let size = Regex::new(r">([0-9]+(?:\.[0-9]+)?) (B|KB|MB|GB)</span>").unwrap();
+    let mut seen = HashMap::new();
+    for block in html.split("<li ").skip(1) {
+        let Some(name) = href
+            .captures(block)
+            .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+        else {
+            continue;
+        };
+        let sha256 = hash
+            .captures(block)
+            .and_then(|c| c.get(1).map(|m| m.as_str().to_ascii_lowercase()));
+        let bytes = size
+            .captures(block)
+            .map(|c| {
+                parse_size(
+                    c.get(1).map(|m| m.as_str()).unwrap_or("0"),
+                    c.get(2).map(|m| m.as_str()).unwrap_or("B"),
+                )
+            })
+            .unwrap_or(0);
+        seen.entry(name.clone()).or_insert(ReleaseAsset {
+            download_url: format!("{GITHUB_BASE}/releases/download/{tag}/{name}"),
+            name,
+            size: bytes,
+            sha256,
+        });
+    }
+    if seen.is_empty() {
+        return Err(format!("release {tag} 没有解析到资产"));
+    }
+    let mut assets: Vec<ReleaseAsset> = seen.into_values().collect();
+    assets.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(assets)
+}
+
+fn fetch_release_assets(
     client: &reqwest::blocking::Client,
-    path: &str,
-) -> Result<T, String> {
-    api_get(client, path)?
-        .json::<T>()
-        .map_err(|e| format!("解析 GitHub 响应失败: {e}"))
-}
-
-#[derive(Deserialize)]
-struct ReleaseJson {
-    tag_name: String,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    published_at: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    assets: Vec<AssetJson>,
-}
-
-#[derive(Deserialize)]
-struct AssetJson {
-    name: String,
-    browser_download_url: String,
-    #[serde(default)]
-    size: u64,
-}
-
-impl ReleaseJson {
-    fn into_info(self) -> ReleaseInfo {
-        ReleaseInfo {
-            tag: self.tag_name.clone(),
-            version: self.tag_name.trim_start_matches('v').to_string(),
-            prerelease: self.prerelease,
-            published_at: self.published_at.unwrap_or_default(),
-            notes: self.body.unwrap_or_default(),
-            assets: self
-                .assets
-                .into_iter()
-                .map(|a| ReleaseAsset {
-                    name: a.name,
-                    download_url: a.browser_download_url,
-                    size: a.size,
-                })
-                .collect(),
-        }
-    }
+    tag: &str,
+) -> Result<Vec<ReleaseAsset>, String> {
+    let url = format!("{GITHUB_BASE}/releases/expanded_assets/{tag}");
+    let html = http_get_text(client, &url, MAX_META_SIZE)
+        .map_err(|e| format!("未找到 release {tag}: {e}"))?;
+    parse_assets_html(&html, tag)
 }
 
 /// 最新稳定版（或包含预发布时的最高 semver）。
 pub fn fetch_release(include_prerelease: bool) -> Result<ReleaseInfo, String> {
     let client = http_client()?;
-    if include_prerelease {
-        let list: Vec<ReleaseJson> =
-            api_json(&client, &format!("/repos/{REPO}/releases?per_page=30"))?;
-        let picked = list
-            .into_iter()
-            .filter(|r| !r.draft)
-            .max_by(|a, b| {
-                let av =
-                    parse_version(&a.tag_name).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
-                let bv =
-                    parse_version(&b.tag_name).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
-                av.cmp(&bv)
-            })
-            .ok_or_else(|| "没有找到可用的 release".to_string())?;
-        Ok(picked.into_info())
-    } else {
-        let release: ReleaseJson = api_json(&client, &format!("/repos/{REPO}/releases/latest"))?;
-        Ok(release.into_info())
-    }
+    let xml = http_get_text(
+        &client,
+        &format!("{GITHUB_BASE}/releases.atom"),
+        MAX_META_SIZE,
+    )?;
+    let entries = parse_atom_entries(&xml);
+    let picked = entries
+        .into_iter()
+        .filter(|e| {
+            include_prerelease
+                || parse_version(&e.tag)
+                    .map(|v| v.pre.is_empty())
+                    .unwrap_or(true)
+        })
+        .max_by(|a, b| {
+            let av = parse_version(&a.tag).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
+            let bv = parse_version(&b.tag).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
+            av.cmp(&bv)
+        })
+        .ok_or_else(|| "没有找到可用的 release".to_string())?;
+    let assets = fetch_release_assets(&client, &picked.tag)?;
+    let version = parse_version(&picked.tag)?;
+    Ok(ReleaseInfo {
+        tag: picked.tag.clone(),
+        version: picked.tag.trim_start_matches('v').to_string(),
+        prerelease: !version.pre.is_empty(),
+        published_at: picked.updated,
+        notes: html_to_text(&picked.content_html),
+        assets,
+    })
 }
 
-/// 当前运行版本对应的 tag（例如 3.2.2 → v3.2.2）。
+/// 当前运行版本对应的 tag（例如 3.3.0 → v3.3.0）。
 pub fn current_version_tag() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// 按版本号取对应 release：先试 `v<version>`，再试裸 `<version>`。
-/// 用于「当前版本配套下载」，不能用 latest，否则 GUI 3.2.2 会拿到 4.0 的 CLI。
+/// 用于「当前版本配套下载」，不能用 latest，否则 GUI 3.3.0 会拿到 4.0 的 CLI。
 pub fn fetch_release_for_version(version: &str) -> Result<ReleaseInfo, String> {
     let client = http_client()?;
     let version = version.trim().trim_start_matches(['v', 'V']);
     let mut last_err = String::new();
     for tag in [format!("v{version}"), version.to_string()] {
-        match api_json::<ReleaseJson>(&client, &format!("/repos/{REPO}/releases/tags/{tag}")) {
-            Ok(release) => return Ok(release.into_info()),
+        match fetch_release_assets(&client, &tag) {
+            Ok(assets) => {
+                let entry = http_get_text(
+                    &client,
+                    &format!("{GITHUB_BASE}/releases.atom"),
+                    MAX_META_SIZE,
+                )
+                .ok()
+                .and_then(|xml| parse_atom_entries(&xml).into_iter().find(|e| e.tag == tag));
+                return Ok(ReleaseInfo {
+                    tag: tag.clone(),
+                    version: version.to_string(),
+                    prerelease: !parse_version(&tag)?.pre.is_empty(),
+                    published_at: entry
+                        .as_ref()
+                        .map(|e| e.updated.clone())
+                        .unwrap_or_default(),
+                    notes: entry
+                        .map(|e| html_to_text(&e.content_html))
+                        .unwrap_or_default(),
+                    assets,
+                });
+            }
             Err(e) if e.contains("404") => last_err = e,
             Err(e) => return Err(e),
         }
@@ -683,7 +765,8 @@ pub fn check_update(include_prerelease: bool) -> Result<Candidate, String> {
             name: a.name.clone(),
             size: a.size,
         }),
-        checksum_available: checksums_url.is_some(),
+        checksum_available: asset.as_ref().and_then(|a| a.sha256.as_ref()).is_some()
+            || checksums_url.is_some(),
         update_supported: reason.is_none(),
         unsupported_reason: reason,
     };
@@ -725,7 +808,8 @@ fn build_assets(release: ReleaseInfo) -> Result<(ReleaseInfo, ReleaseAssets), St
         published_at: release.published_at.clone(),
         notes: release.notes.clone(),
         assets,
-        checksums_available: release.checksums_url().is_some(),
+        checksums_available: release.checksums_url().is_some()
+            || (!release.assets.is_empty() && release.assets.iter().all(|a| a.sha256.is_some())),
     };
     Ok((release, ui))
 }
@@ -741,14 +825,6 @@ fn allowed_download_host(host: &str) -> bool {
         host,
         "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
     )
-}
-
-fn valid_raw_url(url: &str) -> bool {
-    url.starts_with("https://raw.githubusercontent.com/juebanlin/tablet/")
-}
-
-fn allowed_raw_host(host: &str) -> bool {
-    host == "raw.githubusercontent.com"
 }
 
 fn download_to_file(
@@ -809,57 +885,17 @@ fn download_to_file(
     Ok((downloaded, hex_digest(hasher.finalize())))
 }
 
-fn read_text_limited(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    max: u64,
-    raw: bool,
-) -> Result<String, String> {
-    let valid = if raw {
-        valid_raw_url(url)
-    } else {
-        valid_release_url(url)
-    };
-    if !valid {
-        return Err(format!("拒绝非 GitHub 地址: {url}"));
-    }
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("请求失败: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("请求失败: HTTP {}", resp.status()));
-    }
-    if let Some(host) = resp.url().host_str() {
-        let ok = if raw {
-            allowed_raw_host(host)
-        } else {
-            allowed_download_host(host)
-        };
-        if !ok {
-            return Err(format!("重定向到非 GitHub 域名: {host}"));
-        }
-    }
-    if resp.content_length().unwrap_or(0) > max {
-        return Err("响应超过大小上限".into());
-    }
-    let mut buf = Vec::new();
-    resp.take(max + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("读取响应失败: {e}"))?;
-    if buf.len() as u64 > max {
-        return Err("响应超过大小上限".into());
-    }
-    String::from_utf8(buf).map_err(|e| format!("响应不是 UTF-8: {e}"))
-}
-
-fn read_bytes_limited(
+fn http_get_bytes(
     client: &reqwest::blocking::Client,
     url: &str,
     max: u64,
 ) -> Result<Vec<u8>, String> {
-    if !valid_raw_url(url) {
-        return Err(format!("拒绝非 GitHub raw 地址: {url}"));
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL 不合法 {url}: {e}"))?;
+    if !matches!(
+        parsed.host_str().unwrap_or(""),
+        "github.com" | "codeload.github.com"
+    ) {
+        return Err(format!("拒绝非 GitHub 地址: {url}"));
     }
     let resp = client
         .get(url)
@@ -869,7 +905,7 @@ fn read_bytes_limited(
         return Err(format!("请求失败 {url}: HTTP {}", resp.status()));
     }
     if let Some(host) = resp.url().host_str() {
-        if !allowed_raw_host(host) {
+        if !allowed_file_host(host) {
             return Err(format!("重定向到非 GitHub 域名: {host}"));
         }
     }
@@ -893,12 +929,31 @@ fn fetch_checksums(
     let Some(url) = release.checksums_url() else {
         return Ok(None);
     };
-    let text = read_text_limited(client, &url, MAX_CHECKSUMS_SIZE, false)?;
+    let text = http_get_text(client, &url, MAX_CHECKSUMS_SIZE)?;
     let map = parse_sha256sums(&text);
     if map.is_empty() {
         return Err("SHA256SUMS 内容为空或格式不正确".into());
     }
     Ok(Some(map))
+}
+
+/// 优先使用 release 页面直接给出的 sha256；没有时回退 SHA256SUMS。
+fn expected_sha256(
+    client: &reqwest::blocking::Client,
+    release: &ReleaseInfo,
+    asset: &ReleaseAsset,
+) -> Result<Option<String>, String> {
+    if let Some(hash) = &asset.sha256 {
+        return Ok(Some(hash.clone()));
+    }
+    match fetch_checksums(client, release)? {
+        Some(map) => {
+            Ok(Some(map.get(&asset.name).cloned().ok_or_else(|| {
+                format!("SHA256SUMS 中缺少 {}", asset.name)
+            })?))
+        }
+        None => Ok(None),
+    }
 }
 
 fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
@@ -945,20 +1000,12 @@ pub fn stage_update(
     ensure_dir_writable(&update_dir)?;
 
     let client = http_client()?;
-    let checksums = fetch_checksums(&client, &candidate.release)?;
-    let expected = match &checksums {
-        Some(map) => Some(
-            map.get(&asset.name)
-                .cloned()
-                .ok_or_else(|| format!("SHA256SUMS 中缺少 {}", asset.name))?,
-        ),
-        None if !allow_unverified => {
-            return Err(
-                "该版本未提供 SHA256SUMS。请确认风险后勾选「仍然继续」，或手动下载。".into(),
-            )
-        }
-        None => None,
-    };
+    let expected = expected_sha256(&client, &candidate.release, asset)?;
+    if expected.is_none() && !allow_unverified {
+        return Err(
+            "该版本未提供可用的 SHA-256。请确认风险后勾选「仍然继续」，或手动下载。".into(),
+        );
+    }
 
     let new_path = update_dir.join(&asset.name);
     let _ = fs::remove_file(&new_path);
@@ -1015,15 +1062,7 @@ pub fn download_release_asset(
     fs::create_dir_all(dir).map_err(|e| format!("创建目录失败 {}: {e}", dir.display()))?;
 
     let client = http_client()?;
-    let checksums = fetch_checksums(&client, release)?;
-    let expected = match &checksums {
-        Some(map) => Some(
-            map.get(name)
-                .cloned()
-                .ok_or_else(|| format!("SHA256SUMS 中缺少 {name}"))?,
-        ),
-        None => None,
-    };
+    let expected = expected_sha256(&client, release, asset)?;
     let dest = dir.join(name);
     let tmp = dir.join(format!(".{name}.part-{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
@@ -1066,59 +1105,66 @@ pub fn download_release_asset(
 
 // ── Skill 文档同步 ──────────────────────────────────────────
 
-#[derive(Deserialize)]
-struct ContentEntry {
-    name: String,
-    path: String,
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-fn tree_skill_paths(client: &reqwest::blocking::Client, tag: &str) -> Result<Vec<String>, String> {
-    let json: serde_json::Value = api_json(
-        client,
-        &format!("/repos/{REPO}/git/trees/{tag}?recursive=1"),
-    )?;
-    skill_paths_from_tree(&json)
-}
-
-fn contents_skill_paths(
-    client: &reqwest::blocking::Client,
-    tag: &str,
-    rel_dir: &str,
-    out: &mut Vec<String>,
-) -> Result<(), String> {
-    let dir_path = if rel_dir.is_empty() {
-        "skills/tablet".to_string()
-    } else {
-        format!("skills/tablet/{rel_dir}")
-    };
-    let entries: Vec<ContentEntry> = api_json(
-        client,
-        &format!("/repos/{REPO}/contents/{dir_path}?ref={tag}"),
-    )?;
-    for entry in entries {
-        match entry.kind.as_str() {
-            "file" => {
-                let Some(rel) = entry.path.strip_prefix("skills/tablet/") else {
-                    continue;
-                };
-                if safe_rel_path(rel).is_some() {
-                    out.push(rel.to_string());
-                }
-            }
-            "dir" => {
-                let sub = if rel_dir.is_empty() {
-                    entry.name.clone()
-                } else {
-                    format!("{rel_dir}/{}", entry.name)
-                };
-                contents_skill_paths(client, tag, &sub, out)?;
-            }
-            _ => {}
-        }
+/// 下载 tag 源码 zip，只解出 `skills/tablet/**`。这样目录里新增任何文档（尤其 `.md`）
+/// 都会自动带上，不需要维护文件清单。
+fn fetch_skill_archive(client: &reqwest::blocking::Client, tag: &str) -> Result<Vec<u8>, String> {
+    // 新 release 会带一个只含 skills/tablet 的小 zip；没有时回退整个 tag 源码包。
+    let ver = tag.trim_start_matches('v');
+    let small = format!("{GITHUB_BASE}/releases/download/{tag}/tablet-skills-{ver}.zip");
+    if let Ok(bytes) = http_get_bytes(client, &small, MAX_SKILL_ARCHIVE) {
+        return Ok(bytes);
     }
-    Ok(())
+    let url = format!("{ARCHIVE_BASE}/{tag}");
+    http_get_bytes(client, &url, MAX_SKILL_ARCHIVE)
+        .map_err(|e| format!("下载 {tag} 源码包失败: {e}"))
+}
+
+fn extract_skill_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("解析源码 zip 失败: {e}"))?;
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let marker = "skills/tablet/";
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| format!("读取 zip 条目失败: {e}"))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/");
+        let Some(pos) = name.find(marker) else {
+            continue;
+        };
+        let rel = &name[pos + marker.len()..];
+        if rel.is_empty() || safe_rel_path(rel).is_none() {
+            continue;
+        }
+        if entry.size() > MAX_SKILL_FILE {
+            return Err(format!("skill 文件超过大小上限: {rel}"));
+        }
+        let mut buf = Vec::new();
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("读取 {rel} 失败: {e}"))?;
+        total += buf.len() as u64;
+        if total > MAX_SKILL_TOTAL {
+            return Err(format!(
+                "skill 文档总大小超过上限（{} MB）",
+                MAX_SKILL_TOTAL / 1024 / 1024
+            ));
+        }
+        files.push((rel.to_string(), buf));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
+    if files.is_empty() {
+        return Err("源码包中没有找到 skills/tablet 文档".into());
+    }
+    if !files.iter().any(|(rel, _)| rel == "SKILL.md") {
+        return Err("skills/tablet 缺少 SKILL.md".into());
+    }
+    Ok(files)
 }
 
 pub fn sync_skills(
@@ -1139,45 +1185,29 @@ pub fn sync_skills(
         return Err(format!("tag 不合法: {tag}"));
     }
     let client = http_client()?;
-    let mut rel_paths = tree_skill_paths(&client, &tag).or_else(|_| {
-        let mut out = Vec::new();
-        contents_skill_paths(&client, &tag, "", &mut out)?;
-        out.sort();
-        out.dedup();
-        Ok::<_, String>(out)
-    })?;
-    if rel_paths.is_empty() {
-        return Err(format!("{tag} 中没有找到 skills/tablet 文档"));
-    }
-    if !rel_paths.iter().any(|p| p == "SKILL.md") {
-        return Err(format!("{tag} 的 skills/tablet 缺少 SKILL.md"));
-    }
-    rel_paths.sort();
-    rel_paths.dedup();
-
-    let count = rel_paths.len();
-    let mut files = Vec::with_capacity(count);
-    let mut total = 0u64;
-    for (index, rel) in rel_paths.iter().enumerate() {
-        let url = format!("{RAW_BASE}/{REPO}/{tag}/skills/tablet/{rel}");
-        let bytes = read_bytes_limited(&client, &url, MAX_SKILL_FILE)
-            .map_err(|e| format!("下载 {rel} 失败: {e}"))?;
-        total += bytes.len() as u64;
-        if total > MAX_SKILL_TOTAL {
-            return Err(format!(
-                "skill 文档总大小超过上限（{} MB）",
-                MAX_SKILL_TOTAL / 1024 / 1024
-            ));
-        }
+    progress(Progress {
+        phase: "skill",
+        downloaded: 0,
+        total: None,
+        file: Some(format!("{tag} skill 包")),
+        index: Some(0),
+        count: None,
+    });
+    let archive = fetch_skill_archive(&client, &tag)?;
+    let files = extract_skill_files(&archive)?;
+    let count = files.len();
+    let total: u64 = files.iter().map(|(_, b)| b.len() as u64).sum();
+    let mut downloaded = 0u64;
+    for (index, (rel, bytes)) in files.iter().enumerate() {
+        downloaded += bytes.len() as u64;
         progress(Progress {
             phase: "skill",
-            downloaded: total,
-            total: None,
+            downloaded,
+            total: Some(total),
             file: Some(rel.clone()),
             index: Some(index + 1),
             count: Some(count),
         });
-        files.push((rel.clone(), bytes));
     }
 
     if dir.exists() && !dir.is_dir() {
@@ -1387,6 +1417,10 @@ mod tests {
             classify_asset("tablet-4.0-windows10-1803-x64.exe"),
             ("gui", "windows", "x64")
         );
+        assert_eq!(
+            classify_asset("tablet-skills-4.0.zip"),
+            ("skills", "any", "")
+        );
         assert_eq!(classify_asset("SHA256SUMS"), ("checksums", "any", ""));
         assert_eq!(
             classify_asset("tablet_4.0_amd64.deb"),
@@ -1413,22 +1447,77 @@ mod tests {
     }
 
     #[test]
-    fn rejects_path_traversal_in_tree() {
-        let json = serde_json::json!({
-            "truncated": false,
-            "tree": [
-                {"path": "skills/tablet/SKILL.md", "type": "blob"},
-                {"path": "skills/tablet/references/cli.md", "type": "blob"},
-                {"path": "skills/tablet/../secret", "type": "blob"},
-                {"path": "skills/tablet/references", "type": "tree"},
-                {"path": "src/main.rs", "type": "blob"}
-            ]
-        });
-        let paths = skill_paths_from_tree(&json).unwrap();
+    fn parses_atom_and_release_assets_html() {
+        let atom = r#"<feed><entry>
+            <updated>2026-12-14T06:43:57Z</updated>
+            <link rel="alternate" href="https://github.com/juebanlin/tablet/releases/tag/v3.3.0"/>
+            <title>v3.3.0</title>
+            <content type="html">&lt;h2&gt;改动&lt;/h2&gt;&lt;p&gt;说明&lt;/p&gt;</content>
+        </entry></feed>"#;
+        let entries = parse_atom_entries(atom);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].tag, "v3.3.0");
+        assert_eq!(html_to_text(&entries[0].content_html), "改动\n说明");
+
+        let html = r#"
+        <li class="Box-row">
+          <a href="/juebanlin/tablet/releases/download/v3.3.0/tablet-cli-3.3.0-linux-x64">x</a>
+          <span>sha256:ed2e37ccb273acbca647c808f77e810aec37e5786f9497c516f24220005499fc</span>
+          <span class="text-right">11.8 MB</span>
+        </li>
+        <li class="Box-row">
+          <a href="/juebanlin/tablet/releases/download/v3.3.0/SHA256SUMS">x</a>
+          <span>sha256:91f7e9029f748c570cb44399f59d929a008e9a0f7088c17417b0217957d11453</span>
+          <span class="text-right">1.04 KB</span>
+        </li>"#;
+        let assets = parse_assets_html(html, "v3.3.0").unwrap();
+        assert_eq!(assets.len(), 2);
+        let sums = assets.iter().find(|a| a.name == "SHA256SUMS").unwrap();
+        assert_eq!(sums.size, 1065);
         assert_eq!(
-            paths,
-            vec!["SKILL.md".to_string(), "references/cli.md".to_string()]
+            sums.sha256.as_deref(),
+            Some("91f7e9029f748c570cb44399f59d929a008e9a0f7088c17417b0217957d11453")
         );
+        assert_eq!(parse_size("1.5", "MB"), 1572864);
+    }
+
+    #[test]
+    fn extracts_all_skill_files_from_zip() {
+        let mut buf = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("tablet-3.3.0/skills/tablet/SKILL.md", options)
+                .unwrap();
+            writer.write_all(b"# skill").unwrap();
+            writer
+                .start_file("tablet-3.3.0/skills/tablet/references/new.md", options)
+                .unwrap();
+            writer.write_all(b"new doc").unwrap();
+            writer
+                .start_file(
+                    "tablet-3.3.0/skills/tablet/references/example.tblschema",
+                    options,
+                )
+                .unwrap();
+            writer.write_all(b"schema").unwrap();
+            // 小 zip（tablet-skills-<ver>.zip）直接以 skills/tablet/ 为根。
+            writer
+                .start_file("skills/tablet/references/another.md", options)
+                .unwrap();
+            writer.write_all(b"another").unwrap();
+            writer.finish().unwrap();
+        }
+        let files = extract_skill_files(&buf).unwrap();
+        assert!(files.iter().any(|(path, _)| path == "SKILL.md"));
+        assert!(files.iter().any(|(path, _)| path == "references/new.md"));
+        assert!(files
+            .iter()
+            .any(|(path, _)| path == "references/example.tblschema"));
+        assert!(files
+            .iter()
+            .any(|(path, _)| path == "references/another.md"));
         assert!(safe_rel_path("../x").is_none());
         assert!(safe_rel_path("/etc/passwd").is_none());
     }
@@ -1510,6 +1599,7 @@ mod tests {
                     "https://github.com/juebanlin/tablet/releases/download/v3.2.2/{name}"
                 ),
                 size: 1,
+                sha256: None,
             })
             .collect(),
         };

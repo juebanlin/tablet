@@ -118,6 +118,17 @@ jobs:
           chmod +x dist/release/tablet-* 2>/dev/null || true
           ls -lh dist/release/
 
+      - name: pack skills
+        # 只含 skills/tablet/** 的小包；GUI「同步 Skill 文档」优先下载它，
+        # 目录里以后新增任何文档都会自动带上，不需要维护文件清单。
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cd "$GITHUB_WORKSPACE"
+          git archive --format=zip --prefix=skills/tablet/ \
+            -o "dist/release/tablet-skills-${version}.zip" HEAD:skills/tablet
+          ls -lh "dist/release/tablet-skills-${version}.zip"
+
       - name: generate SHA256SUMS
         # GUI「检查更新」会优先下载它校验资产；旧 release 没有该文件时客户端会提示风险。
         run: |
@@ -164,6 +175,7 @@ jobs:
             echo "| [tablet-cli-${ver}-macos10.15-universal](${dl}/tablet-cli-${ver}-macos10.15-universal) | macOS 10.15+ | CLI | 无 | 同上 |"
             echo "| [Tablet-${ver}.app.zip](${dl}/Tablet-${ver}.app.zip) | macOS 10.15+ | GUI 便携包 | 系统 WKWebView | 解压直接运行 |"
             echo "| [Tablet-${ver}.dmg](${dl}/Tablet-${ver}.dmg) | macOS 10.15+ | GUI 安装包 | 系统 WKWebView | 拖入 Applications |"
+            echo "| [tablet-skills-${ver}.zip](${dl}/tablet-skills-${ver}.zip) | 任意 | Skill 文档包 | 无 | \`skills/tablet/**\` 全量文档 |"
             echo "| [SHA256SUMS](${dl}/SHA256SUMS) | 全部资产 | 校验文件 | — | 下载后可用 \`sha256sum -c\` 校验 |"
           } > release-notes.md
           cat release-notes.md

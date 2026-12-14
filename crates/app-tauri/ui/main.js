@@ -6768,6 +6768,7 @@ function switchAboutTab(tab) {
 const ABOUT_KIND_LABEL = {
   gui: "GUI",
   cli: "CLI",
+  skills: "Skill",
   deb: "deb",
   dmg: "dmg",
   app: "app",
@@ -6822,7 +6823,7 @@ async function loadCurrentAssets() {
     $("about-dl-title").textContent = `当前版本 ${listing.tag} 配套资源`;
     aboutStatus(
       "about-dl-status",
-      listing.checksums_available ? "含 SHA256SUMS，下载后自动校验" : "该版本未提供 SHA256SUMS",
+      listing.checksums_available ? "含 SHA-256 校验值，下载后自动校验" : "该版本未提供 SHA-256 校验值",
     );
     renderAssetList(listing);
   } catch (e) {
@@ -6894,7 +6895,7 @@ async function checkForUpdate() {
     } else if (!check.asset) {
       aboutStatus("about-status", "未找到当前平台的 GUI 资产，请打开发布页手动下载", true);
     } else if (!check.checksum_available) {
-      aboutStatus("about-status", "该版本未提供 SHA256SUMS，请确认风险后继续", true);
+      aboutStatus("about-status", "该版本未提供 SHA-256 校验值，请确认风险后继续", true);
       $("about-install").disabled = true;
     } else {
       aboutStatus("about-status", "有可用更新");
